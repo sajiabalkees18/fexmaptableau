@@ -48,6 +48,8 @@ COLORS = {
 }
 
 GROUP_COLOR_CYCLE = ['grp_a', 'grp_b', 'grp_c', 'grp_d']
+FAST_DATA_FORMATTING = True
+EXCEL_CELL_LIMIT = 32767
 
 FIELD_TYPE_COLORS = {
     'Source Field (DB Column)': COLORS['source'],
@@ -113,8 +115,22 @@ def _font(fg, bold=False):
     return Font(name='Arial', size=9, color=fg, bold=bold)
 
 
+def _excel_safe_value(val):
+    if isinstance(val, str) and len(val) > EXCEL_CELL_LIMIT:
+        return val[:EXCEL_CELL_LIMIT - 20] + ' ... [truncated]'
+
+    return val
+
+
 def _write_cell(ws, row, col, val, bg='FFFFFF', fg='000000', bold=False):
-    c = ws.cell(row=row, column=col, value=val)
+    c = ws.cell(row=row, column=col, value=_excel_safe_value(val))
+
+    if FAST_DATA_FORMATTING and row > 1:
+        if bold:
+            c.font = _font(fg, bold)
+        c.alignment = WRAP_TOP
+        return
+
     c.fill = _fill(bg)
     c.font = _font(fg, bold)
     c.alignment = WRAP_TOP
@@ -1295,8 +1311,12 @@ def build_output_workbook(fex_items, allowed_program_names, matched_pairs):
 
         progress.progress(0.45 + idx / total * 0.45 if total else 1.0)
 
+    status.text("Writing report summary sheets...")
     write_sheet2(ws_sheet2, groups, unparsed)
+    progress.progress(0.91)
+
     write_sheet3(ws_sheet3, groups, group_map, unparsed)
+    progress.progress(0.92)
 
     dup_group_count = sum(1 for m in groups.values() if len(m) > 1)
     unique_count = sum(1 for m in groups.values() if len(m) == 1)
@@ -1320,18 +1340,34 @@ def build_output_workbook(fex_items, allowed_program_names, matched_pairs):
         migration_count,
         unique_tables
     )
+    progress.progress(0.93)
 
+    status.text("Writing Resource Analyzer match sheet...")
     write_sheet5(ws_sheet5, matched_pairs, allowed_program_names)
+    progress.progress(0.94)
+
+    status.text("Writing Filters and Parameters sheet...")
     write_filter_parameter_sheet(ws_filters, parsed_results)
+    progress.progress(0.95)
+
+    status.text("Writing Formula Mapping sheet...")
     write_formula_mapping_sheet(ws_formulas, parsed_results)
+    progress.progress(0.96)
+
+    status.text("Writing Output Formats sheet...")
     write_output_formats_sheet(ws_formats, parsed_results)
+    progress.progress(0.97)
+
+    status.text("Writing JOIN MATCH Mapping sheet...")
     write_join_match_sheet(ws_join_match, parsed_results)
+    progress.progress(0.98)
 
-    progress.progress(1.0)
-
+    status.text("Saving Excel workbook...")
     output = BytesIO()
     wb.save(output)
     output.seek(0)
+    progress.progress(1.0)
+    status.text("Excel workbook ready.")
 
     return (
         output,
