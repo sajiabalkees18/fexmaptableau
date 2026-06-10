@@ -78,6 +78,32 @@ SHEET4_WIDTHS = [45, 35]
 SHEET5_HEADERS = ['Resource Analyzer Program', 'Matched FEX File']
 SHEET5_WIDTHS = [55, 55]
 
+FILTER_PARAM_HEADERS = [
+    'Folder', 'Fex Name', 'Type', 'Expression', 'Parameters', 'Fields',
+    'Power BI Mapping',
+]
+FILTER_PARAM_WIDTHS = [38, 28, 14, 70, 35, 35, 55]
+
+FORMULA_MAPPING_HEADERS = [
+    'Folder', 'Fex Name', 'Formula Source', 'Field Name', 'Format',
+    'Formula Type', 'Formula', 'Raw Fields', 'Parameters',
+    'Power BI Rebuild Option',
+]
+FORMULA_MAPPING_WIDTHS = [38, 28, 18, 30, 14, 24, 70, 35, 30, 65]
+
+OUTPUT_FORMAT_HEADERS = [
+    'Folder', 'Fex Name', 'Output Command', 'Output Name', 'Format',
+    'Power BI Equivalent',
+]
+OUTPUT_FORMAT_WIDTHS = [38, 28, 22, 28, 16, 55]
+
+JOIN_MATCH_HEADERS = [
+    'Folder', 'Fex Name', 'Mapping Type', 'From Table', 'From Key',
+    'Join Type', 'To Table', 'To Key', 'Output HOLD', 'Raw Statement',
+    'Power BI Equivalent',
+]
+JOIN_MATCH_WIDTHS = [38, 28, 18, 28, 28, 16, 28, 28, 24, 70, 65]
+
 
 def _fill(bg):
     return PatternFill('solid', start_color=bg)
@@ -264,6 +290,122 @@ def strip_comments(text):
     return '\n'.join(lines)
 
 
+def normalize_expression(value):
+    return ' '.join(str(value or '').replace('\r', ' ').split())
+
+
+def extract_parameters(value):
+    params = re.findall(r'&&?[A-Za-z_][A-Za-z0-9_]*', str(value or ''))
+    return sorted(dict.fromkeys(p.upper() for p in params))
+
+
+def extract_candidate_fields(value, defined_names=None):
+    defined_names = defined_names or set()
+    text = re.sub(r"'[^']*'|\"[^\"]*\"", ' ', str(value or ''))
+    text = re.sub(r'&&?[A-Za-z_][A-Za-z0-9_]*', ' ', text)
+    tokens = re.findall(r'\b[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?\b', text)
+    fields = []
+
+    skip_next = False
+    for token in tokens:
+        token_upper = token.upper()
+
+        if skip_next:
+            skip_next = False
+            continue
+
+        if token_upper == 'AS':
+            skip_next = True
+            continue
+
+        if token_upper in WF_KEYWORDS:
+            continue
+
+        if token_upper in {
+            'BY', 'WHERE', 'IF', 'ON', 'TABLE', 'END', 'COMPUTE', 'DEFINE',
+            'FORMAT', 'HOLD', 'PCHOLD', 'MATCH', 'RUN', 'AFTER', 'MORE',
+            'OVER', 'RECAP', 'HEADING', 'FOOTING', 'SUBHEAD', 'SUBFOOT',
+            'NOPRINT', 'MISSING', 'TOTAL', 'RECOMPUTE', 'CNT', 'DST',
+            'AVE', 'AVG', 'MIN', 'MAX', 'FST', 'LST',
+        }:
+            continue
+
+        if re.fullmatch(r'[A-Z]\d+', token_upper):
+            continue
+
+        fields.append(token)
+
+    return list(dict.fromkeys(fields))
+
+
+def extract_print_sum_fields(section_text, defined_names):
+    cleaned = re.sub(
+        r'\bAS\b\s+(?:\'[^\']*\'|"[^"]*")',
+        ' ',
+        section_text,
+        flags=re.IGNORECASE
+    )
+    cleaned = re.sub(r"'[^']*'|\"[^\"]*\"", ' ', cleaned)
+    cleaned = re.sub(r'\b(?:NOPRINT|OVER|WITHIN|TOTAL|RECOMPUTE)\b', ' ', cleaned, flags=re.IGNORECASE)
+    return extract_candidate_fields(cleaned, defined_names)
+
+
+def classify_formula(formula):
+    fc = normalize_expression(formula)
+    upper = fc.upper()
+    formula_types = []
+
+    if extract_parameters(fc):
+        formula_types.append('Parameter-based')
+    if re.search(r'\bIF\b.+\bTHEN\b', upper):
+        formula_types.append('Conditional IF')
+    if re.search(r'\bDECODE\s*\(', upper) or re.search(r'\bDECODE\b', upper):
+        formula_types.append('Decode/Mapping')
+    if re.search(r'\b(?:EDIT|SUBSTR|TRIM|UPCASE|LOWCASE|LJUST|RJUST|CONCAT)\s*\(', upper) or '|' in fc:
+        formula_types.append('Concatenation/String')
+    if re.search(r'(?<![<>=])[-+*/](?![<>=])', fc):
+        formula_types.append('Arithmetic')
+    if re.search(r'\b(?:DATE|DMY|MDY|YMD|HDATE|TODAY|DATEDIF|DATEADD)\b', upper):
+        formula_types.append('Date/Time')
+
+    return ' + '.join(formula_types) if formula_types else 'Direct/Other'
+
+
+def suggest_formula_rebuild(formula_type):
+    if 'Decode/Mapping' in formula_type:
+        return 'Use Power Query conditional column, lookup table merge, or DAX SWITCH.'
+    if 'Conditional IF' in formula_type:
+        return 'Use DAX IF/SWITCH or Power Query conditional column.'
+    if 'Concatenation/String' in formula_type:
+        return 'Use DAX text functions or Power Query text transformations.'
+    if 'Arithmetic' in formula_type:
+        return 'Use a DAX calculated column/measure or Power Query custom column.'
+    if 'Parameter-based' in formula_type:
+        return 'Use Power BI parameters, slicers, or dynamic M query parameters.'
+    if 'Date/Time' in formula_type:
+        return 'Use Power Query date functions or DAX date/time functions.'
+    return 'Review expression and rebuild as DAX or Power Query M.'
+
+
+def suggest_filter_rebuild(expr):
+    if extract_parameters(expr):
+        return 'Use Power BI parameters, slicers, or filter pane logic.'
+    return 'Use report/page filters, visual filters, or Power Query row filters.'
+
+
+def suggest_output_format(fmt):
+    fmt = str(fmt or '').upper()
+    if fmt in {'HTML', 'HTMTABLE', 'HTMLCSS'}:
+        return 'Power BI report page or published app.'
+    if fmt in {'PDF'}:
+        return 'Power BI export to PDF or paginated report.'
+    if fmt in {'XLSX', 'EXL2K', 'EXCEL', 'CSV', 'ALPHA', 'DFIX'}:
+        return 'Power BI export data, Power Query output, or paginated report export.'
+    if fmt in {'FOCUS', 'HOLD'}:
+        return 'Power Query staging table/dataflow or semantic model table.'
+    return 'Map to Power BI report, export, or dataflow based on usage.'
+
+
 def classify_field_role(field_name, source_name_set, calculated_name_set):
     in_source = field_name in source_name_set
     in_calc = field_name in calculated_name_set
@@ -318,6 +460,178 @@ def is_hold_like_table(table_name, explicit_hold_names=None):
     return False
 
 
+def extract_filter_parameter_mapping(text, defined_names):
+    rows = []
+    filter_pattern = re.compile(
+        r'^\s*(WHERE|IF)\s+(.+?)(?:;)?\s*$',
+        re.IGNORECASE | re.MULTILINE
+    )
+
+    for match in filter_pattern.finditer(text):
+        filter_type = match.group(1).upper()
+        expr = normalize_expression(match.group(2))
+
+        if not expr or expr.upper().startswith(('TOTAL ', 'RECORDLIMIT ')):
+            continue
+
+        rows.append({
+            'type': filter_type,
+            'expression': expr,
+            'parameters': extract_parameters(expr),
+            'fields': extract_candidate_fields(expr, defined_names),
+            'power_bi': suggest_filter_rebuild(expr),
+        })
+
+    parameter_rows = []
+    seen_params = set()
+
+    for param in extract_parameters(text):
+        if param in seen_params:
+            continue
+        seen_params.add(param)
+
+        parameter_rows.append({
+            'type': 'PARAMETER',
+            'expression': param,
+            'parameters': [param],
+            'fields': [],
+            'power_bi': 'Create a Power BI parameter, slicer, or dynamic M query parameter.',
+        })
+
+    return rows + parameter_rows
+
+
+def extract_output_formats(text):
+    rows = []
+
+    patterns = [
+        (
+            'PCHOLD',
+            re.compile(
+                r'\bON\s+TABLE\s+PCHOLD(?:\s+AS\s+([A-Za-z_][\w-]*))?\s+FORMAT\s+([A-Za-z0-9_]+)',
+                re.IGNORECASE
+            )
+        ),
+        (
+            'HOLD',
+            re.compile(
+                r'\bON\s+TABLE\s+HOLD(?:\s+AS\s+([A-Za-z_][\w-]*))?(?:\s+FORMAT\s+([A-Za-z0-9_]+))?',
+                re.IGNORECASE
+            )
+        ),
+        (
+            'SET ONLINE-FMT',
+            re.compile(
+                r'\bSET\s+ONLINE-FMT\s*=\s*([A-Za-z0-9_]+)',
+                re.IGNORECASE
+            )
+        ),
+    ]
+
+    for command, pattern in patterns:
+        for match in pattern.finditer(text):
+            if command == 'SET ONLINE-FMT':
+                output_name = ''
+                fmt = match.group(1)
+            else:
+                output_name = match.group(1) or ''
+                fmt = match.group(2) or ('FOCUS' if command == 'HOLD' else '')
+
+            fmt = fmt.upper()
+            rows.append({
+                'command': command,
+                'output_name': output_name,
+                'format': fmt,
+                'power_bi': suggest_output_format(fmt),
+            })
+
+    for fmt_match in re.finditer(r'\bFORMAT\s+([A-Za-z0-9_]+)', text, re.IGNORECASE):
+        fmt_context = text[max(0, fmt_match.start() - 40):fmt_match.start()].upper()
+
+        if 'PCHOLD' in fmt_context or ' HOLD' in fmt_context or '\nHOLD' in fmt_context:
+            continue
+
+        fmt = fmt_match.group(1)
+        fmt = fmt.upper()
+        if fmt in {'HTML', 'HTMLCSS', 'PDF', 'XLSX', 'EXL2K', 'EXCEL', 'FOCUS', 'ALPHA', 'CSV'}:
+            rows.append({
+                'command': 'FORMAT',
+                'output_name': '',
+                'format': fmt,
+                'power_bi': suggest_output_format(fmt),
+            })
+
+    deduped = []
+    seen = set()
+
+    for row in rows:
+        key = (row['command'], row['output_name'], row['format'])
+        if key not in seen:
+            seen.add(key)
+            deduped.append(row)
+
+    return deduped
+
+
+def extract_join_match_mapping(text):
+    rows = []
+
+    join_pattern = re.compile(
+        r'^\s*JOIN\s+(.+?)\s+IN\s+(\S+)\s+TO\s+(ALL\s+)?(.+?)\s+IN\s+(\S+)(.*)$',
+        re.IGNORECASE | re.MULTILINE
+    )
+
+    for match in join_pattern.finditer(text):
+        from_key = normalize_expression(match.group(1))
+        from_table = match.group(2)
+        join_type = 'JOIN TO ALL' if match.group(3) else 'JOIN'
+        to_key = normalize_expression(match.group(4))
+        to_table = match.group(5)
+        raw_stmt = normalize_expression(match.group(0))
+
+        rows.append({
+            'mapping_type': 'JOIN',
+            'from_table': from_table,
+            'from_key': from_key,
+            'join_type': join_type,
+            'to_table': to_table,
+            'to_key': to_key,
+            'output_hold': '',
+            'raw_statement': raw_stmt,
+            'power_bi': 'Use model relationship or Power Query merge; TO ALL usually maps to one-to-many/many-to-one relationship behavior.',
+        })
+
+    match_block_pattern = re.compile(
+        r'\bMATCH\s+FILE\s+(\S+)(.*?)(?=\nEND\b|\nMATCH\s+FILE\b|\Z)',
+        re.IGNORECASE | re.DOTALL
+    )
+
+    for match in match_block_pattern.finditer(text):
+        first_table = match.group(1)
+        block = match.group(2)
+        all_tables = [first_table] + re.findall(r'\bFILE\s+(\S+)', block, re.IGNORECASE)
+        keys = re.findall(r'\bBY\s+([A-Za-z_][\w.]*)', block, re.IGNORECASE)
+        hold = ''
+        hold_match = re.search(r'\b(?:HOLD|PCHOLD)\s+AS\s+([A-Za-z_][\w-]*)', block, re.IGNORECASE)
+
+        if hold_match:
+            hold = hold_match.group(1)
+
+        rows.append({
+            'mapping_type': 'MATCH FILE',
+            'from_table': first_table,
+            'from_key': ', '.join(keys),
+            'join_type': 'MATCH',
+            'to_table': ', '.join(dict.fromkeys(all_tables[1:])),
+            'to_key': ', '.join(keys),
+            'output_hold': hold,
+            'raw_statement': normalize_expression(match.group(0)),
+            'power_bi': 'Use Power Query append/merge or model relationships depending on MATCH logic and AFTER/MORE usage.',
+        })
+
+    return rows
+
+
 def parse_fex(fex_text):
     text = strip_comments(fex_text)
     explicit_hold_names = extract_hold_names(text)
@@ -336,6 +650,10 @@ def parse_fex(fex_text):
         'calculated_name_set': set(),
         'real_sources': [],
         'hold_names': explicit_hold_names,
+        'filter_parameter_mapping': [],
+        'formula_mapping': [],
+        'output_formats': [],
+        'join_match_mapping': [],
     }
 
     table_src = re.findall(r'TABLE\s+FILE\s+(\S+)', text, re.IGNORECASE)
@@ -373,6 +691,18 @@ def parse_fex(fex_text):
 
     for f in result['define_fields']:
         f['raw_fields'] = raw_db_fields(f['formula'], defined_names)
+        formula_type = classify_formula(f['formula'])
+
+        result['formula_mapping'].append({
+            'formula_source': 'DEFINE',
+            'field': f['field'],
+            'format': f['format'],
+            'formula_type': formula_type,
+            'formula': f['formula'],
+            'raw_fields': f['raw_fields'],
+            'parameters': extract_parameters(f['formula']),
+            'power_bi': suggest_formula_rebuild(formula_type),
+        })
 
         for r in f['raw_fields']:
             raw_set.add((r, f['source']))
@@ -400,6 +730,19 @@ def parse_fex(fex_text):
                 'raw_fields': raws,
             })
 
+            formula_type = classify_formula(fc)
+
+            result['formula_mapping'].append({
+                'formula_source': 'COMPUTE',
+                'field': fname,
+                'format': fmt,
+                'formula_type': formula_type,
+                'formula': fc,
+                'raw_fields': raws,
+                'parameters': extract_parameters(fc),
+                'power_bi': suggest_formula_rebuild(formula_type),
+            })
+
             for r in raws:
                 raw_set.add((r, tbl_src))
 
@@ -410,22 +753,7 @@ def parse_fex(fex_text):
         )
 
         if ss:
-            for line in ss.group(1).splitlines():
-                line = line.strip()
-
-                if not line or re.match(r'COMPUTE\b', line, re.IGNORECASE):
-                    continue
-
-                m = re.match(r'([A-Za-z_]\w*)', line)
-
-                if not m:
-                    continue
-
-                fn = m.group(1)
-
-                if fn.upper() in ('BY', 'WHERE', 'ON', 'SUM', 'PRINT', 'END', 'COMPUTE'):
-                    continue
-
+            for fn in extract_print_sum_fields(ss.group(1), defined_names):
                 if fn.upper() in defined_names:
                     result['sum_calc'].append({'field': fn, 'source': tbl_src})
                 else:
@@ -459,6 +787,10 @@ def parse_fex(fex_text):
     result['calculated_counts'] = dict(Counter(calc_names))
     result['calculated_name_set'] = set(calc_names)
     result['source_name_set'] = {f['field'] for f in result['source_fields']}
+    all_defined_names = {name.upper() for name in calc_names}
+    result['filter_parameter_mapping'] = extract_filter_parameter_mapping(text, all_defined_names)
+    result['output_formats'] = extract_output_formats(text)
+    result['join_match_mapping'] = extract_join_match_mapping(text)
 
     return result
 
@@ -736,6 +1068,112 @@ def write_sheet5(ws_sheet5, matched_pairs, allowed_program_names):
         row += 1
 
 
+def write_filter_parameter_sheet(ws, parsed_results):
+    setup_sheet(ws, FILTER_PARAM_HEADERS, FILTER_PARAM_WIDTHS)
+    row = 2
+
+    for folder, fex_name, parsed in parsed_results:
+        if parsed is None:
+            continue
+
+        for item in parsed['filter_parameter_mapping']:
+            vals = [
+                folder,
+                fex_name,
+                item['type'],
+                item['expression'],
+                ', '.join(item['parameters']),
+                ', '.join(item['fields']),
+                item['power_bi'],
+            ]
+
+            for col, val in enumerate(vals, 1):
+                _write_cell(ws, row, col, val, 'FFFFFF', '000000')
+
+            row += 1
+
+
+def write_formula_mapping_sheet(ws, parsed_results):
+    setup_sheet(ws, FORMULA_MAPPING_HEADERS, FORMULA_MAPPING_WIDTHS)
+    row = 2
+
+    for folder, fex_name, parsed in parsed_results:
+        if parsed is None:
+            continue
+
+        for item in parsed['formula_mapping']:
+            vals = [
+                folder,
+                fex_name,
+                item['formula_source'],
+                item['field'],
+                item['format'],
+                item['formula_type'],
+                item['formula'],
+                ', '.join(item['raw_fields']),
+                ', '.join(item['parameters']),
+                item['power_bi'],
+            ]
+
+            for col, val in enumerate(vals, 1):
+                _write_cell(ws, row, col, val, 'FFFFFF', '000000')
+
+            row += 1
+
+
+def write_output_formats_sheet(ws, parsed_results):
+    setup_sheet(ws, OUTPUT_FORMAT_HEADERS, OUTPUT_FORMAT_WIDTHS)
+    row = 2
+
+    for folder, fex_name, parsed in parsed_results:
+        if parsed is None:
+            continue
+
+        for item in parsed['output_formats']:
+            vals = [
+                folder,
+                fex_name,
+                item['command'],
+                item['output_name'],
+                item['format'],
+                item['power_bi'],
+            ]
+
+            for col, val in enumerate(vals, 1):
+                _write_cell(ws, row, col, val, 'FFFFFF', '000000')
+
+            row += 1
+
+
+def write_join_match_sheet(ws, parsed_results):
+    setup_sheet(ws, JOIN_MATCH_HEADERS, JOIN_MATCH_WIDTHS)
+    row = 2
+
+    for folder, fex_name, parsed in parsed_results:
+        if parsed is None:
+            continue
+
+        for item in parsed['join_match_mapping']:
+            vals = [
+                folder,
+                fex_name,
+                item['mapping_type'],
+                item['from_table'],
+                item['from_key'],
+                item['join_type'],
+                item['to_table'],
+                item['to_key'],
+                item['output_hold'],
+                item['raw_statement'],
+                item['power_bi'],
+            ]
+
+            for col, val in enumerate(vals, 1):
+                _write_cell(ws, row, col, val, 'FFFFFF', '000000')
+
+            row += 1
+
+
 def read_uploaded_fex(uploaded_file):
     return uploaded_file.read().decode('utf-8', errors='replace')
 
@@ -776,11 +1214,45 @@ def prepare_workbook():
     ws_sheet5 = wb.create_sheet('Resource Analyzer Match')
     setup_sheet(ws_sheet5, SHEET5_HEADERS, SHEET5_WIDTHS)
 
-    return wb, ws_detail, ws_sheet2, ws_sheet3, ws_sheet4, ws_sheet5
+    ws_filters = wb.create_sheet('Filters and Parameters')
+    setup_sheet(ws_filters, FILTER_PARAM_HEADERS, FILTER_PARAM_WIDTHS)
+
+    ws_formulas = wb.create_sheet('Formula Mapping')
+    setup_sheet(ws_formulas, FORMULA_MAPPING_HEADERS, FORMULA_MAPPING_WIDTHS)
+
+    ws_formats = wb.create_sheet('Output Formats')
+    setup_sheet(ws_formats, OUTPUT_FORMAT_HEADERS, OUTPUT_FORMAT_WIDTHS)
+
+    ws_join_match = wb.create_sheet('JOIN MATCH Mapping')
+    setup_sheet(ws_join_match, JOIN_MATCH_HEADERS, JOIN_MATCH_WIDTHS)
+
+    return (
+        wb,
+        ws_detail,
+        ws_sheet2,
+        ws_sheet3,
+        ws_sheet4,
+        ws_sheet5,
+        ws_filters,
+        ws_formulas,
+        ws_formats,
+        ws_join_match,
+    )
 
 
 def build_output_workbook(fex_items, allowed_program_names, matched_pairs):
-    wb, ws_detail, ws_sheet2, ws_sheet3, ws_sheet4, ws_sheet5 = prepare_workbook()
+    (
+        wb,
+        ws_detail,
+        ws_sheet2,
+        ws_sheet3,
+        ws_sheet4,
+        ws_sheet5,
+        ws_filters,
+        ws_formulas,
+        ws_formats,
+        ws_join_match,
+    ) = prepare_workbook()
 
     errors = []
     total = len(fex_items)
@@ -850,6 +1322,10 @@ def build_output_workbook(fex_items, allowed_program_names, matched_pairs):
     )
 
     write_sheet5(ws_sheet5, matched_pairs, allowed_program_names)
+    write_filter_parameter_sheet(ws_filters, parsed_results)
+    write_formula_mapping_sheet(ws_formulas, parsed_results)
+    write_output_formats_sheet(ws_formats, parsed_results)
+    write_join_match_sheet(ws_join_match, parsed_results)
 
     progress.progress(1.0)
 
