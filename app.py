@@ -50,6 +50,7 @@ COLORS = {
 GROUP_COLOR_CYCLE = ['grp_a', 'grp_b', 'grp_c', 'grp_d']
 FAST_DATA_FORMATTING = True
 EXCEL_CELL_LIMIT = 32767
+CLOUD_SAFE_WORKBOOK = True
 
 FIELD_TYPE_COLORS = {
     'Source Field (DB Column)': COLORS['source'],
@@ -1256,7 +1257,288 @@ def prepare_workbook():
     )
 
 
+def _append_row_values(ws, values):
+    ws.append([_excel_safe_value(v) for v in values])
+
+
+def _setup_write_only_sheet(wb, title, headers, widths):
+    ws = wb.create_sheet(title)
+    _append_row_values(ws, headers)
+
+    for col, width in enumerate(widths, 1):
+        ws.column_dimensions[get_column_letter(col)].width = width
+
+    return ws
+
+
+def detail_value_rows(parsed, folder, fex_name):
+    rows = []
+    source_name_set = parsed['source_name_set']
+    calculated_name_set = parsed['calculated_name_set']
+    calculated_counts = parsed['calculated_counts']
+    step_counter = defaultdict(int)
+
+    def get_multiple_formula_flag(fn):
+        if fn in calculated_counts:
+            return 'Y' if calculated_counts.get(fn, 0) > 1 else 'N'
+        return ''
+
+    def add_row(field_type, field_name, source_table, used_in, formula='', raw='', formula_step=''):
+        field_role = classify_field_role(field_name, source_name_set, calculated_name_set)
+        rows.append([
+            folder,
+            fex_name,
+            field_type,
+            field_role,
+            formula_step,
+            get_multiple_formula_flag(field_name),
+            field_name,
+            source_table,
+            used_in,
+            formula,
+            raw,
+        ])
+
+    source_names_only = {f['field'] for f in parsed['source_fields']}
+
+    for f in parsed['source_fields']:
+        add_row('Source Field (DB Column)', f['field'], f['source'], 'DB Source')
+
+    for f in parsed['define_fields']:
+        step_counter[f['field']] += 1
+        add_row(
+            'Calculated - DEFINE',
+            f['field'],
+            f['source'],
+            'DEFINE FILE',
+            f['formula'],
+            ', '.join(f['raw_fields']),
+            step_counter[f['field']]
+        )
+
+    for f in parsed['compute_fields']:
+        step_counter[f['field']] += 1
+        add_row(
+            'Calculated - COMPUTE',
+            f['field'],
+            f['source'],
+            'TABLE/COMPUTE',
+            f['formula'],
+            ', '.join(f['raw_fields']),
+            step_counter[f['field']]
+        )
+
+    for f in parsed['by_real']:
+        if f['field'] in source_names_only:
+            continue
+        add_row('BY Field (Real)', f['field'], f['source'], 'BY')
+
+    for f in parsed['by_calc']:
+        add_row('BY Field (Calculated)', f['field'], f['source'], 'BY')
+
+    return rows
+
+
+def build_output_workbook_cloud_safe(fex_items, allowed_program_names, matched_pairs):
+    errors = []
+    total = len(fex_items)
+
+    progress = st.progress(0)
+    status = st.empty()
+
+    status.text("Pass 1 of 2: Parsing selected FEX files...")
+
+    parsed_results = []
+    fex_fingerprints = []
+
+    for idx, (folder, fex_name, content) in enumerate(fex_items, start=1):
+        try:
+            parsed = parse_fex(content)
+            fp = compute_fex_fingerprint(parsed)
+            parsed_results.append((folder, fex_name, parsed))
+            fex_fingerprints.append((folder, fex_name, fp))
+        except Exception as e:
+            errors.append(f"{fex_name}: {e}")
+            parsed_results.append((folder, fex_name, None))
+            fex_fingerprints.append((folder, fex_name, None))
+
+        progress.progress(idx / total * 0.50 if total else 1.0)
+
+    group_map, groups, unparsed = build_group_map(fex_fingerprints)
+
+    dup_group_count = sum(1 for m in groups.values() if len(m) > 1)
+    unique_count = sum(1 for m in groups.values() if len(m) == 1)
+    unparsed_count = len(unparsed)
+    migration_count = dup_group_count + unique_count + unparsed_count
+
+    unique_tables = {
+        table.upper()
+        for _, _, parsed in parsed_results
+        if parsed is not None
+        for table in parsed['real_sources']
+    }
+    total_tables = len(unique_tables)
+
+    status.text("Pass 2 of 2: Creating low-memory Excel workbook...")
+    wb = Workbook(write_only=True)
+
+    ws_detail = _setup_write_only_sheet(wb, 'Sheet1', DETAIL_HEADERS, DETAIL_WIDTHS)
+    ws_unique = _setup_write_only_sheet(wb, 'Unique Reports', SHEET2_HEADERS, SHEET2_WIDTHS)
+    ws_groups = _setup_write_only_sheet(wb, 'Duplicate Groups', SHEET3_HEADERS, SHEET3_WIDTHS)
+    ws_summary = _setup_write_only_sheet(wb, 'Summary Report', SHEET4_HEADERS, SHEET4_WIDTHS)
+    ws_ra = _setup_write_only_sheet(wb, 'Resource Analyzer Match', SHEET5_HEADERS, SHEET5_WIDTHS)
+    ws_filters = _setup_write_only_sheet(wb, 'Filters and Parameters', FILTER_PARAM_HEADERS, FILTER_PARAM_WIDTHS)
+    ws_formulas = _setup_write_only_sheet(wb, 'Formula Mapping', FORMULA_MAPPING_HEADERS, FORMULA_MAPPING_WIDTHS)
+    ws_formats = _setup_write_only_sheet(wb, 'Output Formats', OUTPUT_FORMAT_HEADERS, OUTPUT_FORMAT_WIDTHS)
+    ws_join = _setup_write_only_sheet(wb, 'JOIN MATCH Mapping', JOIN_MATCH_HEADERS, JOIN_MATCH_WIDTHS)
+
+    status.text("Writing main field mapping sheet...")
+    for idx, (folder, fex_name, parsed) in enumerate(parsed_results, start=1):
+        if parsed is None:
+            continue
+        try:
+            for row_values in detail_value_rows(parsed, folder, fex_name):
+                _append_row_values(ws_detail, row_values)
+        except Exception as e:
+            errors.append(f"{fex_name} write error: {e}")
+
+        progress.progress(0.50 + idx / total * 0.20 if total else 0.70)
+
+    status.text("Writing Unique Reports sheet...")
+    rows_to_write = []
+    for fp, members in groups.items():
+        sorted_members = sorted(members, key=lambda x: (x[0].lower(), x[1].lower()))
+        if len(sorted_members) > 1:
+            rep_folder, rep_fex = sorted_members[0]
+            rows_to_write.append((rep_folder, rep_fex, 'Yes'))
+        else:
+            folder, fex_name = sorted_members[0]
+            rows_to_write.append((folder, fex_name, 'No'))
+    for folder, fex_name in unparsed:
+        rows_to_write.append((folder, fex_name, 'Unparsed'))
+    for row_values in sorted(rows_to_write, key=lambda x: (x[0].lower(), x[1].lower())):
+        _append_row_values(ws_unique, row_values)
+    progress.progress(0.72)
+
+    status.text("Writing Duplicate Groups sheet...")
+    dup_groups = [(fp, m) for fp, m in groups.items() if len(m) > 1]
+    unique_groups = [(fp, m) for fp, m in groups.items() if len(m) == 1]
+    dup_groups.sort(
+        key=lambda kv: int(re.search(r'\d+', group_map.get(kv[1][0], 'Group 0')).group())
+    )
+    for fp, members in dup_groups:
+        real_tables_fp, all_fields_fp = fp
+        group_label = group_map.get(members[0], '')
+        group_size = len(members)
+        tables_str = ', '.join(sorted(real_tables_fp))
+        field_count = len(all_fields_fp)
+        for folder, fex_name in sorted(members):
+            _append_row_values(ws_groups, [group_label, group_size, folder, fex_name, tables_str, field_count])
+    for fp, members in sorted(unique_groups, key=lambda kv: kv[1][0][1].lower()):
+        real_tables_fp, all_fields_fp = fp
+        folder, fex_name = members[0]
+        _append_row_values(ws_groups, ['Unique', 1, folder, fex_name, ', '.join(sorted(real_tables_fp)), len(all_fields_fp)])
+    for folder, fex_name in sorted(unparsed, key=lambda x: (x[0].lower(), x[1].lower())):
+        _append_row_values(ws_groups, ['Unparsed', 1, folder, fex_name, '', 0])
+    progress.progress(0.76)
+
+    status.text("Writing Summary Report sheet...")
+    for row_values in [
+        ('Total Reports Listed in Resource Analyzer', len(allowed_program_names)),
+        ('Total Resource Analyzer Reports Found and Processed', len(fex_items)),
+        ('Total Consolidated after Duplicate Elimination', migration_count),
+        ('Total Unique Tables Used', total_tables),
+        ('', ''),
+        ('All Unique Tables Used', 'Table Name'),
+    ]:
+        _append_row_values(ws_summary, row_values)
+    for idx, table_name in enumerate(sorted(unique_tables), start=1):
+        _append_row_values(ws_summary, [idx, table_name])
+    progress.progress(0.80)
+
+    status.text("Writing Resource Analyzer match sheet...")
+    matched_lookup = defaultdict(list)
+    for ra_program, fex_name in matched_pairs:
+        matched_lookup[ra_program].append(fex_name)
+    for program_name in sorted(allowed_program_names):
+        matched_files = ', '.join(sorted(set(matched_lookup.get(program_name, []))))
+        _append_row_values(ws_ra, [
+            program_name,
+            matched_files if matched_files else 'Not Found in Uploaded FEX Folder/ZIP',
+        ])
+    progress.progress(0.84)
+
+    status.text("Writing Filters and Parameters sheet...")
+    for folder, fex_name, parsed in parsed_results:
+        if parsed is None:
+            continue
+        for item in parsed['filter_parameter_mapping']:
+            _append_row_values(ws_filters, [
+                folder, fex_name, item['type'], item['expression'],
+                ', '.join(item['parameters']), ', '.join(item['fields']), item['power_bi'],
+            ])
+    progress.progress(0.88)
+
+    status.text("Writing Formula Mapping sheet...")
+    for folder, fex_name, parsed in parsed_results:
+        if parsed is None:
+            continue
+        for item in parsed['formula_mapping']:
+            _append_row_values(ws_formulas, [
+                folder, fex_name, item['formula_source'], item['field'], item['format'],
+                item['formula_type'], item['formula'], ', '.join(item['raw_fields']),
+                ', '.join(item['parameters']), item['power_bi'],
+            ])
+    progress.progress(0.92)
+
+    status.text("Writing Output Formats sheet...")
+    for folder, fex_name, parsed in parsed_results:
+        if parsed is None:
+            continue
+        for item in parsed['output_formats']:
+            _append_row_values(ws_formats, [
+                folder, fex_name, item['command'], item['output_name'], item['format'], item['power_bi'],
+            ])
+    progress.progress(0.95)
+
+    status.text("Writing JOIN MATCH Mapping sheet...")
+    for folder, fex_name, parsed in parsed_results:
+        if parsed is None:
+            continue
+        for item in parsed['join_match_mapping']:
+            _append_row_values(ws_join, [
+                folder, fex_name, item['mapping_type'], item['from_table'], item['from_key'],
+                item['join_type'], item['to_table'], item['to_key'], item['output_hold'],
+                item['raw_statement'], item['power_bi'],
+            ])
+    progress.progress(0.98)
+
+    status.text("Saving Excel workbook...")
+    output = BytesIO()
+    wb.save(output)
+    output.seek(0)
+    progress.progress(1.0)
+    status.text("Excel workbook ready.")
+
+    return (
+        output,
+        errors,
+        dup_group_count,
+        unique_count,
+        unparsed_count,
+        migration_count,
+        total_tables,
+    )
+
+
 def build_output_workbook(fex_items, allowed_program_names, matched_pairs):
+    if CLOUD_SAFE_WORKBOOK:
+        return build_output_workbook_cloud_safe(
+            fex_items,
+            allowed_program_names,
+            matched_pairs
+        )
+
     (
         wb,
         ws_detail,
