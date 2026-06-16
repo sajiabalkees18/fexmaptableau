@@ -94,8 +94,8 @@ FINAL_SUMMARY_WIDTHS = [48, 38]
 FILTER_PARAM_HEADERS = [
     'File Path', 'File Name', 'Filter Type', 'Expression', 'Parameter',
     'Fields Used', 'Power BI Guidance', 'Suggested Power BI Type',
-    'Suggested Power BI Expression', 'LLM Explanation', 'LLM Warnings',
-    'Needs Manual Review',
+    'Suggested Power BI Expression / Action', 'LLM Notes', 'Needs Manual Review',
+    'Review Reason', 'Confidence',
 ]
 FILTER_PARAM_WIDTHS = [42, 30, 16, 80, 35, 40, 55, 24, 80, 70, 60, 20]
 
@@ -103,8 +103,8 @@ FORMULA_MAPPING_HEADERS = [
     'File Path', 'File Name', 'Formula Source', 'Field Name',
     'Result Datatype', 'Formula Type', 'Formula', 'Raw Columns Used',
     'Parameters', 'Power BI Guidance', 'Suggested Power BI Type',
-    'Suggested Power BI Expression', 'LLM Explanation', 'LLM Warnings',
-    'Needs Manual Review',
+    'Suggested Power BI Expression / Action', 'LLM Notes', 'Needs Manual Review',
+    'Review Reason', 'Confidence',
 ]
 FORMULA_MAPPING_WIDTHS = [42, 30, 18, 28, 18, 22, 80, 40, 35, 55, 24, 80, 70, 60, 20]
 
@@ -112,8 +112,8 @@ JOIN_MATCH_HEADERS = [
     'File Path', 'File Name', 'Type', 'From Table', 'From Key',
     'Join Type', 'To Table', 'To Key', 'Output HOLD', 'Raw Statement',
     'Power BI Guidance', 'Suggested Power BI Type',
-    'Suggested Power BI Expression', 'LLM Explanation', 'LLM Warnings',
-    'Needs Manual Review',
+    'Suggested Power BI Expression / Action', 'LLM Notes', 'Needs Manual Review',
+    'Review Reason', 'Confidence',
 ]
 JOIN_MATCH_WIDTHS = [42, 30, 18, 28, 32, 18, 28, 32, 24, 90, 55, 24, 80, 70, 60, 20]
 
@@ -162,10 +162,11 @@ def setup_sheet(ws, headers, widths):
 def blank_llm_translation(status='Not requested'):
     return {
         'suggested_power_bi_type': '',
-        'suggested_power_bi_expression': '',
-        'llm_explanation': '',
-        'llm_warnings': status,
+        'suggested_power_bi_expression_action': '',
+        'llm_notes': '',
         'needs_manual_review': 'Yes' if status != 'Not requested' else '',
+        'review_reason': status,
+        'confidence': '',
     }
 
 
@@ -214,19 +215,22 @@ You translate WebFOCUS migration logic into Power BI guidance.
 
 Return only valid JSON with these exact keys:
 suggested_power_bi_type
-suggested_power_bi_expression
-llm_explanation
-llm_warnings
+suggested_power_bi_expression_action
+llm_notes
 needs_manual_review
+review_reason
+confidence
 
 Rules:
 - Prefer DAX calculated column for row-level DEFINE/COMPUTE logic.
 - Prefer DAX measure only when aggregation context is clearly needed.
 - Prefer Power Query M for source shaping, filters before load, joins, merges, and cleanup.
 - For JOIN or MATCH, explain the likely Power Query merge or Power BI relationship approach.
+- For filters and joins, the suggested output may be an action, not a formula.
 - Keep table and column names as placeholders when the exact Power BI model name is unknown.
 - Be honest about uncertainty. The result is a migration suggestion, not final production code.
 - Set needs_manual_review to "Yes".
+- Set confidence to High, Medium, or Low.
 
 Expression type: {expression_type}
 Context: {context}
@@ -243,10 +247,11 @@ Raw WebFOCUS expression:
         data = parse_llm_json(response.output_text)
         result = {
             'suggested_power_bi_type': str(data.get('suggested_power_bi_type', '')).strip(),
-            'suggested_power_bi_expression': str(data.get('suggested_power_bi_expression', '')).strip(),
-            'llm_explanation': str(data.get('llm_explanation', '')).strip(),
-            'llm_warnings': str(data.get('llm_warnings', '')).strip() or 'Review before using in Power BI.',
+            'suggested_power_bi_expression_action': str(data.get('suggested_power_bi_expression_action', '')).strip(),
+            'llm_notes': str(data.get('llm_notes', '')).strip(),
             'needs_manual_review': str(data.get('needs_manual_review', 'Yes')).strip() or 'Yes',
+            'review_reason': str(data.get('review_reason', '')).strip() or 'Review before using in Power BI.',
+            'confidence': str(data.get('confidence', '')).strip(),
         }
     except Exception as e:
         result = blank_llm_translation(f'LLM error: {e}')
@@ -1290,10 +1295,11 @@ def build_display_tables(parsed_results, duplicate_records, allowed_program_name
                 'Fields Used': ', '.join(item['fields']),
                 'Power BI Guidance': item['power_bi'],
                 'Suggested Power BI Type': item.get('suggested_power_bi_type', ''),
-                'Suggested Power BI Expression': item.get('suggested_power_bi_expression', ''),
-                'LLM Explanation': item.get('llm_explanation', ''),
-                'LLM Warnings': item.get('llm_warnings', ''),
+                'Suggested Power BI Expression / Action': item.get('suggested_power_bi_expression_action', ''),
+                'LLM Notes': item.get('llm_notes', ''),
                 'Needs Manual Review': item.get('needs_manual_review', ''),
+                'Review Reason': item.get('review_reason', ''),
+                'Confidence': item.get('confidence', ''),
             })
 
         for item in parsed['formula_mapping']:
@@ -1309,10 +1315,11 @@ def build_display_tables(parsed_results, duplicate_records, allowed_program_name
                 'Parameters': ', '.join(item['parameters']),
                 'Power BI Guidance': item['power_bi'],
                 'Suggested Power BI Type': item.get('suggested_power_bi_type', ''),
-                'Suggested Power BI Expression': item.get('suggested_power_bi_expression', ''),
-                'LLM Explanation': item.get('llm_explanation', ''),
-                'LLM Warnings': item.get('llm_warnings', ''),
+                'Suggested Power BI Expression / Action': item.get('suggested_power_bi_expression_action', ''),
+                'LLM Notes': item.get('llm_notes', ''),
                 'Needs Manual Review': item.get('needs_manual_review', ''),
+                'Review Reason': item.get('review_reason', ''),
+                'Confidence': item.get('confidence', ''),
             })
 
         for item in parsed['join_match_mapping']:
@@ -1329,10 +1336,11 @@ def build_display_tables(parsed_results, duplicate_records, allowed_program_name
                 'Raw Statement': item['raw_statement'],
                 'Power BI Guidance': item['power_bi'],
                 'Suggested Power BI Type': item.get('suggested_power_bi_type', ''),
-                'Suggested Power BI Expression': item.get('suggested_power_bi_expression', ''),
-                'LLM Explanation': item.get('llm_explanation', ''),
-                'LLM Warnings': item.get('llm_warnings', ''),
+                'Suggested Power BI Expression / Action': item.get('suggested_power_bi_expression_action', ''),
+                'LLM Notes': item.get('llm_notes', ''),
                 'Needs Manual Review': item.get('needs_manual_review', ''),
+                'Review Reason': item.get('review_reason', ''),
+                'Confidence': item.get('confidence', ''),
             })
 
     matched_lookup = defaultdict(list)
@@ -1606,10 +1614,11 @@ def write_filter_parameter_sheet(ws, parsed_results):
                 ', '.join(item['fields']),
                 item['power_bi'],
                 item.get('suggested_power_bi_type', ''),
-                item.get('suggested_power_bi_expression', ''),
-                item.get('llm_explanation', ''),
-                item.get('llm_warnings', ''),
+                item.get('suggested_power_bi_expression_action', ''),
+                item.get('llm_notes', ''),
                 item.get('needs_manual_review', ''),
+                item.get('review_reason', ''),
+                item.get('confidence', ''),
             ]
 
             for col, val in enumerate(vals, 1):
@@ -1639,10 +1648,11 @@ def write_formula_mapping_sheet(ws, parsed_results):
                 ', '.join(item['parameters']),
                 item['power_bi'],
                 item.get('suggested_power_bi_type', ''),
-                item.get('suggested_power_bi_expression', ''),
-                item.get('llm_explanation', ''),
-                item.get('llm_warnings', ''),
+                item.get('suggested_power_bi_expression_action', ''),
+                item.get('llm_notes', ''),
                 item.get('needs_manual_review', ''),
+                item.get('review_reason', ''),
+                item.get('confidence', ''),
             ]
 
             for col, val in enumerate(vals, 1):
@@ -1697,10 +1707,11 @@ def write_join_match_sheet(ws, parsed_results):
                 item['raw_statement'],
                 item['power_bi'],
                 item.get('suggested_power_bi_type', ''),
-                item.get('suggested_power_bi_expression', ''),
-                item.get('llm_explanation', ''),
-                item.get('llm_warnings', ''),
+                item.get('suggested_power_bi_expression_action', ''),
+                item.get('llm_notes', ''),
                 item.get('needs_manual_review', ''),
+                item.get('review_reason', ''),
+                item.get('confidence', ''),
             ]
 
             for col, val in enumerate(vals, 1):
@@ -2049,10 +2060,11 @@ def build_output_workbook_cloud_safe(fex_items, allowed_program_names, matched_p
                 ', '.join(item['parameters']), ', '.join(item['fields']),
                 item['power_bi'],
                 item.get('suggested_power_bi_type', ''),
-                item.get('suggested_power_bi_expression', ''),
-                item.get('llm_explanation', ''),
-                item.get('llm_warnings', ''),
+                item.get('suggested_power_bi_expression_action', ''),
+                item.get('llm_notes', ''),
                 item.get('needs_manual_review', ''),
+                item.get('review_reason', ''),
+                item.get('confidence', ''),
             ])
     progress.progress(0.88)
 
@@ -2067,10 +2079,11 @@ def build_output_workbook_cloud_safe(fex_items, allowed_program_names, matched_p
                 ', '.join(item['raw_fields']), ', '.join(item['parameters']),
                 item['power_bi'],
                 item.get('suggested_power_bi_type', ''),
-                item.get('suggested_power_bi_expression', ''),
-                item.get('llm_explanation', ''),
-                item.get('llm_warnings', ''),
+                item.get('suggested_power_bi_expression_action', ''),
+                item.get('llm_notes', ''),
                 item.get('needs_manual_review', ''),
+                item.get('review_reason', ''),
+                item.get('confidence', ''),
             ])
     progress.progress(0.92)
 
@@ -2084,10 +2097,11 @@ def build_output_workbook_cloud_safe(fex_items, allowed_program_names, matched_p
                 item['join_type'], item['to_table'], item['to_key'], item['output_hold'],
                 item['raw_statement'], item['power_bi'],
                 item.get('suggested_power_bi_type', ''),
-                item.get('suggested_power_bi_expression', ''),
-                item.get('llm_explanation', ''),
-                item.get('llm_warnings', ''),
+                item.get('suggested_power_bi_expression_action', ''),
+                item.get('llm_notes', ''),
                 item.get('needs_manual_review', ''),
+                item.get('review_reason', ''),
+                item.get('confidence', ''),
             ])
     progress.progress(0.95)
 
@@ -2240,6 +2254,88 @@ with ra_col:
         help="Optional. Upload this only if you want to match/filter reports using Resource Analyzer data.",
     )
     output_name = st.text_input("Output file name", value="KashMap_WebFOCUS_Migration_Output.xlsx")
+    use_llm_translation = st.checkbox(
+        "Generate suggested Power BI expressions using LLM",
+        value=False,
+    )
+    llm_translate_formulas = False
+    llm_translate_filters = False
+    llm_translate_joins = False
+    llm_max_rows = 200
+    llm_model = "gpt-4.1-mini"
+
+    if use_llm_translation:
+        if get_openai_client() is None:
+            st.warning("OpenAI is not configured. Check .streamlit/secrets.toml and requirements.txt.")
+        else:
+            st.caption("LLM suggestions are migration aids. Review before using in Power BI.")
+
+        llm_model = st.text_input("OpenAI model", value=llm_model)
+        llm_max_rows = st.number_input(
+            "Maximum rows to translate",
+            min_value=1,
+            max_value=5000,
+            value=200,
+            step=25,
+        )
+        llm_translate_formulas = st.checkbox("Formula Mapping", value=True)
+        llm_translate_filters = st.checkbox("Filters & Parameters", value=True)
+        llm_translate_joins = st.checkbox("JOIN / MATCH Mapping", value=True)
+
+llm_options = {
+    "enabled": use_llm_translation,
+    "formulas": llm_translate_formulas,
+    "filters": llm_translate_filters,
+    "joins": llm_translate_joins,
+    "max_rows": llm_max_rows,
+    "model": llm_model,
+}
+
+st.markdown('<div class="section-label">Manual Expression Translator</div>', unsafe_allow_html=True)
+with st.expander("Translate one WebFOCUS expression or query", expanded=False):
+    manual_type = st.selectbox(
+        "Expression type",
+        ["Formula / DEFINE / COMPUTE", "Filter / WHERE / IF", "JOIN / MATCH", "Other"],
+        key="manual_llm_type",
+    )
+    manual_context = st.text_input(
+        "Optional context",
+        placeholder="Example: field name, source table, report name, expected output",
+        key="manual_llm_context",
+    )
+    manual_expression = st.text_area(
+        "Paste WebFOCUS expression/query",
+        height=150,
+        key="manual_llm_expression",
+    )
+    if st.button("Translate to Power BI", key="manual_llm_translate"):
+        client = get_openai_client()
+        if client is None:
+            st.error("OpenAI is not configured. Add OPENAI_API_KEY to .streamlit/secrets.toml and make sure openai is in requirements.txt.")
+        elif not manual_expression.strip():
+            st.warning("Paste a WebFOCUS expression or query first.")
+        else:
+            with st.spinner("Translating with LLM..."):
+                result = translate_expression_with_llm(
+                    client,
+                    llm_model,
+                    manual_type,
+                    manual_expression,
+                    manual_context,
+                )
+            st.subheader("Power BI Translation")
+            st.write("**Suggested Power BI Type**")
+            st.write(result.get("suggested_power_bi_type", "") or "Not returned")
+            st.write("**Suggested Power BI Expression / Action**")
+            st.code(result.get("suggested_power_bi_expression_action", "") or "Not returned", language="DAX")
+            st.write("**LLM Notes**")
+            st.write(result.get("llm_notes", "") or "Not returned")
+            st.write("**Needs Manual Review**")
+            st.write(result.get("needs_manual_review", "") or "Yes")
+            st.write("**Review Reason**")
+            st.write(result.get("review_reason", "") or "Review before using in Power BI.")
+            st.write("**Confidence**")
+            st.write(result.get("confidence", "") or "Not returned")
 
 submit = st.button("Analyze Files", type="primary", use_container_width=True)
 
@@ -2339,6 +2435,7 @@ if submit:
             selected_fex_items,
             allowed_program_names,
             matched_pairs,
+            llm_options,
         )
 
         fn = output_name if output_name.lower().endswith(".xlsx") else f"{output_name}.xlsx"
@@ -2356,6 +2453,7 @@ if submit:
             "selected_fex_count": len(selected_fex_items),
             "ra_uploaded": ra_uploaded,
             "fn": fn,
+            "llm_options": llm_options,
         }
 
     except Exception as e:
