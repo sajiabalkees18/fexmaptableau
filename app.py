@@ -201,6 +201,14 @@ def parse_llm_json(text):
     return {}
 
 
+def normalize_llm_text(value):
+    if isinstance(value, list):
+        return '\n\n'.join(str(item).strip() for item in value if str(item).strip())
+    if isinstance(value, dict):
+        return json.dumps(value, indent=2)
+    return str(value or '').strip()
+
+
 def translate_expression_with_llm(client, model, expression_type, expression, context):
     if not expression:
         return blank_llm_translation('No raw expression to translate')
@@ -222,6 +230,14 @@ review_reason
 confidence
 
 Rules:
+- The value for suggested_power_bi_expression_action must be one plain multiline string.
+- Do not return suggested_power_bi_expression_action as a JSON array, Python list, bullet list, or numbered list.
+- If there are multiple calculated columns, format them in one multiline string like:
+  PROFIT =
+  SALES[SALES_AMOUNT] - SALES[COST_AMOUNT]
+
+  SALES_LABEL =
+  SALES[REGION] & " - " & SALES[PRODUCT_CATEGORY]
 - Prefer DAX calculated column for row-level DEFINE/COMPUTE logic.
 - Prefer DAX measure only when aggregation context is clearly needed.
 - Prefer Power Query M for source shaping, filters before load, joins, merges, and cleanup.
@@ -246,12 +262,12 @@ Raw WebFOCUS expression:
         )
         data = parse_llm_json(response.output_text)
         result = {
-            'suggested_power_bi_type': str(data.get('suggested_power_bi_type', '')).strip(),
-            'suggested_power_bi_expression_action': str(data.get('suggested_power_bi_expression_action', '')).strip(),
-            'llm_notes': str(data.get('llm_notes', '')).strip(),
-            'needs_manual_review': str(data.get('needs_manual_review', 'Yes')).strip() or 'Yes',
-            'review_reason': str(data.get('review_reason', '')).strip() or 'Review before using in Power BI.',
-            'confidence': str(data.get('confidence', '')).strip(),
+            'suggested_power_bi_type': normalize_llm_text(data.get('suggested_power_bi_type', '')),
+            'suggested_power_bi_expression_action': normalize_llm_text(data.get('suggested_power_bi_expression_action', '')),
+            'llm_notes': normalize_llm_text(data.get('llm_notes', '')),
+            'needs_manual_review': normalize_llm_text(data.get('needs_manual_review', 'Yes')) or 'Yes',
+            'review_reason': normalize_llm_text(data.get('review_reason', '')) or 'Review before using in Power BI.',
+            'confidence': normalize_llm_text(data.get('confidence', '')),
         }
     except Exception as e:
         result = blank_llm_translation(f'LLM error: {e}')
