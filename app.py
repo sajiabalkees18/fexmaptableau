@@ -218,14 +218,11 @@ def read_resource_analyzer_file(uploaded_ra_file):
         st.warning(f"Resource Analyzer file could not be read properly: {e}")
         return program_names, raw_values
 
-
     for sheet_name, df in df_map.items():
         if df is None or df.empty:
-           continue
+            continue
 
         df = df.fillna('')
-
-        preview_values = []
 
         for row_index in range(df.shape[0]):
             row_values = df.iloc[row_index].astype(str).tolist()
@@ -235,8 +232,6 @@ def read_resource_analyzer_file(uploaded_ra_file):
 
                 if not value or value.lower() == 'nan':
                     continue
-
-                preview_values.append(value)
 
                 extracted = extract_program_tokens_from_text(value)
 
@@ -1048,6 +1043,119 @@ def duplicate_counts(duplicate_records):
     }
 
 
+def build_display_tables(parsed_results, duplicate_records, allowed_program_names, matched_pairs):
+    duplicate_lookup = {
+        (record['folder'], record['fex_name']): record
+        for record in duplicate_records
+    }
+
+    overview_rows = []
+    field_rows = []
+    filter_rows = []
+    formula_rows = []
+    join_rows = []
+    duplicate_rows = []
+
+    for folder, fex_name, parsed in parsed_results:
+        dup = duplicate_lookup.get((folder, fex_name), {})
+        profile = dup.get('profile') or {}
+        output_text = output_type_text(parsed) if parsed is not None else ''
+
+        overview_rows.append({
+            'File Path': folder,
+            'FEX Name': fex_name,
+            'Source Tables': ', '.join(sorted(profile.get('real_tables', []))),
+            'Field Count': len(profile.get('all_fields', [])),
+            'Formula Count': len(parsed['formula_mapping']) if parsed is not None else 0,
+            'Filter Count': len(parsed['filter_parameter_mapping']) if parsed is not None else 0,
+            'Join / Match Count': len(parsed['join_match_mapping']) if parsed is not None else 0,
+            'Output Format': output_text,
+            'Duplicate Type': dup.get('category', 'Unparsed'),
+            'Parse Status': 'Parsed' if parsed is not None else 'Unparsed',
+        })
+
+        duplicate_rows.append({
+            'File Path': folder,
+            'FEX Name': fex_name,
+            'Duplicate Type': dup.get('category', 'Unparsed'),
+            'Duplicate Group': dup.get('group_id', ''),
+            'Duplicate Confidence': f"{dup.get('best_similarity', 0):.0%}" if dup.get('best_similarity') else '',
+            'Matched With': ', '.join(
+                dup.get('exact_matches', [])
+                + dup.get('near_matches', [])
+                + dup.get('same_source_matches', [])
+            ),
+            'Why Duplicate': dup.get('difference_summary', ''),
+            'Differences': dup.get('difference_summary', ''),
+        })
+
+        if parsed is None:
+            continue
+
+        for row in field_inventory_value_rows(parsed, folder, fex_name):
+            field_rows.append(dict(zip(FIELD_INVENTORY_HEADERS, row)))
+
+        for item in parsed['filter_parameter_mapping']:
+            filter_rows.append({
+                'File Path': folder,
+                'FEX Name': fex_name,
+                'Filter Type': item['type'],
+                'Expression': item['expression'],
+                'Parameter': ', '.join(item['parameters']),
+                'Fields Used': ', '.join(item['fields']),
+            })
+
+        for item in parsed['formula_mapping']:
+            formula_rows.append({
+                'File Path': folder,
+                'FEX Name': fex_name,
+                'Formula Source': item['formula_source'],
+                'Field Name': item['field'],
+                'Formula': item['formula'],
+                'Raw Columns Used': ', '.join(item['raw_fields']),
+                'Result Datatype': item['format'],
+                'Formula Type': item['formula_type'],
+                'Parameters': ', '.join(item['parameters']),
+            })
+
+        for item in parsed['join_match_mapping']:
+            join_rows.append({
+                'File Path': folder,
+                'File Name': fex_name,
+                'Mapping Type': item['mapping_type'],
+                'From Table': item['from_table'],
+                'From Key': item['from_key'],
+                'Join Mode': item['join_type'],
+                'To Table': item['to_table'],
+                'To Key': item['to_key'],
+                'Output HOLD': item['output_hold'],
+                'Raw Statement': item['raw_statement'],
+            })
+
+    matched_lookup = defaultdict(list)
+    for ra_program, fex_name in matched_pairs:
+        matched_lookup[ra_program].append(fex_name)
+
+    ra_rows = []
+    for program_name in sorted(allowed_program_names):
+        matched_files = sorted(set(matched_lookup.get(program_name, [])))
+        ra_rows.append({
+            'Resource Analyzer Program': program_name,
+            'Matched FEX File': ', '.join(matched_files) if matched_files else 'Not Found in Uploaded FEX Folder/ZIP',
+            'Match Status': 'Matched' if matched_files else 'Not Found',
+        })
+
+    return {
+        'overview': pd.DataFrame(overview_rows),
+        'fields': pd.DataFrame(field_rows),
+        'filters': pd.DataFrame(filter_rows),
+        'formulas': pd.DataFrame(formula_rows),
+        'joins': pd.DataFrame(join_rows),
+        'duplicates': pd.DataFrame(duplicate_rows),
+        'resource_analyzer': pd.DataFrame(ra_rows),
+    }
+
+
 def append_rows(ws_detail, parsed, folder, fex_name):
     row = ws_detail.max_row + 1
 
@@ -1621,6 +1729,12 @@ def build_output_workbook_cloud_safe(fex_items, allowed_program_names, matched_p
 
     duplicate_records = build_duplicate_analysis(parsed_results)
     counts = duplicate_counts(duplicate_records)
+    display_tables = build_display_tables(
+        parsed_results,
+        duplicate_records,
+        allowed_program_names,
+        matched_pairs,
+    )
     dup_group_count = counts['exact'] + counts['near'] + counts['same_source']
     unique_count = counts['unique']
     unparsed_count = counts['unparsed']
@@ -1766,6 +1880,8 @@ def build_output_workbook_cloud_safe(fex_items, allowed_program_names, matched_p
         unparsed_count,
         migration_count,
         total_tables,
+        counts,
+        display_tables,
     )
 
 
@@ -1777,38 +1893,127 @@ def build_output_workbook(fex_items, allowed_program_names, matched_pairs):
     )
 
 
-st.set_page_config(page_title="WebFOCUS Resource Analyzer Mapper", layout="wide")
+st.set_page_config(page_title="KashMap", layout="wide")
 
-st.title("WebFOCUS Resource Analyzer Mapper")
-
-resource_analyzer_file = st.file_uploader(
-    "Upload Resource Analyzer File",
-    type=["xlsx", "xls", "csv"]
+st.markdown(
+    """
+    <style>
+    .main .block-container {
+        padding-top: 2rem;
+        padding-bottom: 3rem;
+        max-width: 1320px;
+    }
+    .kash-hero {
+        border: 1px solid #d9e2ec;
+        background: #f7fafc;
+        border-radius: 8px;
+        padding: 26px 30px;
+        margin-bottom: 18px;
+    }
+    .kash-title {
+        font-size: 2.4rem;
+        font-weight: 800;
+        color: #12355b;
+        margin: 0;
+    }
+    .kash-subtitle {
+        font-size: 1.05rem;
+        color: #334e68;
+        margin-top: 6px;
+        max-width: 900px;
+        line-height: 1.55;
+    }
+    .section-label {
+        color: #12355b;
+        font-size: 1.2rem;
+        font-weight: 700;
+        margin-top: 12px;
+    }
+    div[data-testid="stMetric"] {
+        background: #ffffff;
+        border: 1px solid #d9e2ec;
+        border-radius: 8px;
+        padding: 14px 16px;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
 )
 
-mode = st.radio("Input Type", ["Multiple FEX Files", "ZIP File"], horizontal=True)
+st.markdown(
+    """
+    <div class="kash-hero">
+      <div class="kash-title">KashMap</div>
+      <div class="kash-subtitle">
+        WebFOCUS to Power BI Migration Helper Tool. Upload WebFOCUS FEX files and optionally add a
+        Resource Analyzer file. KashMap extracts fields, formulas, filters, joins, HOLD/output behavior,
+        duplicate groups, and Resource Analyzer matches for migration planning.
+      </div>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
 
-if mode == "Multiple FEX Files":
-    uploaded_fex_files = st.file_uploader(
-        "Upload one or more .fex files",
-        type=["fex"],
-        accept_multiple_files=True,
+with st.expander("How to use KashMap", expanded=True):
+    st.markdown(
+        """
+        1. Upload one or more `.fex` files, or upload a ZIP folder containing FEX files.
+        2. Optional: upload a Resource Analyzer Excel/CSV file to match or filter active reports.
+        3. Click **Analyze Files**.
+        4. Review the results in the webpage using summary cards, Report Explorer, and tabs.
+        5. Download the full Excel output for migration planning.
+        """
     )
-    uploaded_zip = None
-else:
-    uploaded_zip = st.file_uploader("Upload ZIP file containing FEX files", type=["zip"])
-    uploaded_fex_files = []
 
-output_name = st.text_input("Output file name", value="Resource_Analyzer_Filtered_Output.xlsx")
+st.markdown('<div class="section-label">Upload Files</div>', unsafe_allow_html=True)
 
-if st.button("Run Mapping", type="primary"):
+upload_col, ra_col = st.columns([1.2, 1])
+
+with upload_col:
+    mode = st.radio("FEX input type", ["Multiple FEX Files", "ZIP File"], horizontal=True)
+
+    if mode == "Multiple FEX Files":
+        uploaded_fex_files = st.file_uploader(
+            "Upload one or more .fex files",
+            type=["fex"],
+            accept_multiple_files=True,
+        )
+        uploaded_zip = None
+    else:
+        uploaded_zip = st.file_uploader("Upload ZIP file containing FEX files", type=["zip"])
+        uploaded_fex_files = []
+
+with ra_col:
+    resource_analyzer_file = st.file_uploader(
+        "Optional: Upload Resource Analyzer file",
+        type=["xlsx", "xls", "csv"],
+        help="Optional. Upload this only if you want to match/filter reports using Resource Analyzer data.",
+    )
+    output_name = st.text_input("Output file name", value="KashMap_WebFOCUS_Migration_Output.xlsx")
+
+submit = st.button("Analyze Files", type="primary", use_container_width=True)
+
+
+def show_download_button(output_stream, file_name, key):
+    st.download_button(
+        label="Download Full Excel Report",
+        data=output_stream,
+        file_name=file_name,
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        key=key,
+        use_container_width=True,
+    )
+
+
+def show_table_or_info(df, message):
+    if df is None or df.empty:
+        st.info(message)
+    else:
+        st.dataframe(df, use_container_width=True, hide_index=True)
+
+
+if submit:
     try:
-        if not resource_analyzer_file:
-            st.error("Please upload the Resource Analyzer file.")
-            st.stop()
-
-        allowed_program_names, raw_ra_values = read_resource_analyzer_file(resource_analyzer_file)
-
         if mode == "Multiple FEX Files":
             if not uploaded_fex_files:
                 st.error("Please upload at least one .fex file.")
@@ -1818,7 +2023,6 @@ if st.button("Run Mapping", type="primary"):
                 ("uploaded_files", f.name, read_uploaded_fex(f))
                 for f in uploaded_fex_files
             ]
-
         else:
             if not uploaded_zip:
                 st.error("Please upload a ZIP file.")
@@ -1830,32 +2034,33 @@ if st.button("Run Mapping", type="primary"):
                 st.error("No .fex files found inside the ZIP.")
                 st.stop()
 
+        ra_uploaded = resource_analyzer_file is not None
+
+        if ra_uploaded:
+            allowed_program_names, raw_ra_values = read_resource_analyzer_file(resource_analyzer_file)
+        else:
+            allowed_program_names, raw_ra_values = set(), []
+
         if allowed_program_names:
             selected_fex_items, matched_pairs = filter_fex_items_by_resource_analyzer(
                 all_fex_items,
-                allowed_program_names
+                allowed_program_names,
             )
 
             if not selected_fex_items:
                 st.warning(
                     "Resource Analyzer names were detected, but none matched the uploaded FEX files. "
-                    "So the app will process all FEX files from the ZIP instead."
+                    "KashMap will process all uploaded FEX files instead."
                 )
-
                 selected_fex_items = all_fex_items
-                allowed_program_names = {
-                    normalize_program_name(fex_name)
-                    for _, fex_name, _ in all_fex_items
-                }
-                matched_pairs = [
-                    (normalize_program_name(fex_name), fex_name)
-                    for _, fex_name, _ in all_fex_items
-                ]
         else:
-            st.warning(
-                "No program/report/FEX names could be detected from the Resource Analyzer file. "
-                "So the app will process all FEX files from the ZIP instead."
-            )
+            if ra_uploaded:
+                st.warning(
+                    "No program/report/FEX names could be detected from the Resource Analyzer file. "
+                    "KashMap will process all uploaded FEX files."
+                )
+            else:
+                st.info("No Resource Analyzer file uploaded. This step is optional, so KashMap will process all uploaded FEX files.")
 
             selected_fex_items = all_fex_items
             allowed_program_names = {
@@ -1875,26 +2080,158 @@ if st.button("Run Mapping", type="primary"):
             unparsed_count,
             migration_count,
             total_tables,
+            duplicate_counts_map,
+            display_tables,
         ) = build_output_workbook(
             selected_fex_items,
             allowed_program_names,
-            matched_pairs
-        )
-
-        st.success(
-            f"Completed. Reports processed: **{len(selected_fex_items)}**. "
-            f"Final consolidated count: **{migration_count}**. "
-            f"Total unique source tables: **{total_tables}**."
+            matched_pairs,
         )
 
         fn = output_name if output_name.lower().endswith(".xlsx") else f"{output_name}.xlsx"
 
-        st.download_button(
-            label="Download Output Excel",
-            data=output_stream,
-            file_name=fn,
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        )
+        st.markdown('<div class="section-label">Analysis Summary</div>', unsafe_allow_html=True)
+        parsed_files = len(selected_fex_items) - unparsed_count
+        ra_matches = 0
+        if ra_uploaded and not display_tables['resource_analyzer'].empty:
+            ra_matches = int((display_tables['resource_analyzer']['Match Status'] == 'Matched').sum())
+
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Total FEX Files", len(selected_fex_items))
+        c2.metric("Parsed Files", parsed_files)
+        c3.metric("Duplicate / Similar", dup_group_count)
+        c4.metric("Unparsed", unparsed_count)
+
+        c5, c6, c7, c8 = st.columns(4)
+        c5.metric("Unique Reports", unique_count)
+        c6.metric("Near Duplicates", duplicate_counts_map.get('near', 0))
+        c7.metric("RA Matches", ra_matches if ra_uploaded else "Optional")
+        c8.metric("Source Tables", total_tables)
+
+        show_download_button(output_stream, fn, "download_top")
+
+        st.markdown('<div class="section-label">Report Explorer</div>', unsafe_allow_html=True)
+        overview_df = display_tables['overview']
+        if overview_df.empty:
+            st.info("No report rows were available to inspect.")
+        else:
+            report_options = [
+                f"{row['FEX Name']} | {row['File Path']} | {row['Duplicate Type']}"
+                for _, row in overview_df.sort_values(['FEX Name', 'File Path']).iterrows()
+            ]
+            selected_option = st.selectbox("Choose a report to inspect", report_options)
+            selected_name, selected_path, _ = [part.strip() for part in selected_option.split('|', 2)]
+
+            selected_overview = overview_df[
+                (overview_df['FEX Name'] == selected_name)
+                & (overview_df['File Path'] == selected_path)
+            ]
+
+            if not selected_overview.empty:
+                report_row = selected_overview.iloc[0]
+                st.subheader(f"Selected Report: {selected_name}")
+
+                r1, r2, r3, r4, r5 = st.columns(5)
+                r1.metric("Fields", int(report_row['Field Count']))
+                r2.metric("Formulas", int(report_row['Formula Count']))
+                r3.metric("Filters", int(report_row['Filter Count']))
+                r4.metric("JOIN/MATCH", int(report_row['Join / Match Count']))
+                r5.metric("Duplicate Type", report_row['Duplicate Type'])
+
+                st.info(
+                    f"This report reads from {report_row['Source Tables'] or 'no detected real source table'}, "
+                    f"uses {report_row['Field Count']} detected fields, has {report_row['Formula Count']} formulas, "
+                    f"{report_row['Filter Count']} filters/parameters, and {report_row['Join / Match Count']} JOIN/MATCH rows."
+                )
+
+                report_tabs = st.tabs(["Summary", "Fields", "Formulas", "Filters", "JOIN/MATCH", "Duplicates"])
+
+                with report_tabs[0]:
+                    st.dataframe(selected_overview.T.rename(columns={selected_overview.index[0]: "Value"}), use_container_width=True)
+
+                with report_tabs[1]:
+                    df = display_tables['fields']
+                    show_table_or_info(
+                        df[(df['File Name'] == selected_name) & (df['File Path'] == selected_path)] if not df.empty else df,
+                        "No field rows found for this report.",
+                    )
+
+                with report_tabs[2]:
+                    df = display_tables['formulas']
+                    show_table_or_info(
+                        df[(df['FEX Name'] == selected_name) & (df['File Path'] == selected_path)] if not df.empty else df,
+                        "No formula rows found for this report.",
+                    )
+
+                with report_tabs[3]:
+                    df = display_tables['filters']
+                    show_table_or_info(
+                        df[(df['FEX Name'] == selected_name) & (df['File Path'] == selected_path)] if not df.empty else df,
+                        "No filters or parameters found for this report.",
+                    )
+
+                with report_tabs[4]:
+                    df = display_tables['joins']
+                    show_table_or_info(
+                        df[(df['File Name'] == selected_name) & (df['File Path'] == selected_path)] if not df.empty else df,
+                        "No JOIN/MATCH rows found for this report.",
+                    )
+
+                with report_tabs[5]:
+                    df = display_tables['duplicates']
+                    show_table_or_info(
+                        df[(df['FEX Name'] == selected_name) & (df['File Path'] == selected_path)] if not df.empty else df,
+                        "No duplicate information found for this report.",
+                    )
+
+        st.markdown('<div class="section-label">Detailed Results</div>', unsafe_allow_html=True)
+        tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs([
+            "Overview",
+            "Field Mapping",
+            "Filters & Parameters",
+            "Formulas",
+            "JOIN / MATCH",
+            "Duplicates",
+            "Resource Analyzer",
+        ])
+
+        with tab1:
+            st.subheader("Migration Overview")
+            show_table_or_info(display_tables['overview'], "No overview rows available.")
+
+        with tab2:
+            st.subheader("Field Mapping")
+            show_table_or_info(display_tables['fields'], "No field mapping rows available.")
+
+        with tab3:
+            st.subheader("Filters and Parameters")
+            show_table_or_info(display_tables['filters'], "No filter or parameter rows available.")
+
+        with tab4:
+            st.subheader("DEFINE / COMPUTE Formula Mapping")
+            show_table_or_info(display_tables['formulas'], "No formula rows available.")
+
+        with tab5:
+            st.subheader("JOIN / MATCH Mapping")
+            show_table_or_info(display_tables['joins'], "No JOIN/MATCH rows available.")
+
+        with tab6:
+            st.subheader("Duplicate Analysis")
+            st.info(
+                "Exact duplicates have the same source tables, fields, formulas, filters, joins, and outputs. "
+                "Near duplicates share source tables and at least 80% of fields but differ in logic. "
+                "Same Data Source reports share source tables but have different fields or logic."
+            )
+            show_table_or_info(display_tables['duplicates'], "No duplicate rows available.")
+
+        with tab7:
+            st.subheader("Resource Analyzer")
+            if ra_uploaded:
+                show_table_or_info(display_tables['resource_analyzer'], "No Resource Analyzer matches were found.")
+            else:
+                st.info("No Resource Analyzer file uploaded. This step is optional.")
+
+        show_download_button(output_stream, fn, "download_bottom")
 
         if errors:
             st.warning(f"{len(errors)} file(s) had errors.")
