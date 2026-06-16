@@ -1994,6 +1994,7 @@ with ra_col:
 submit = st.button("Analyze Files", type="primary", use_container_width=True)
 
 
+@st.fragment
 def show_download_button(output_stream, file_name, key):
     st.download_button(
         label="Download Full Excel Report",
@@ -2013,6 +2014,10 @@ def show_table_or_info(df, message):
 
 
 if submit:
+    st.session_state["analysis_has_run"] = True
+    st.session_state.pop("report_explorer_choice", None)
+
+if submit or st.session_state.get("analysis_has_run"):
     try:
         if mode == "Multiple FEX Files":
             if not uploaded_fex_files:
@@ -2119,7 +2124,11 @@ if submit:
                 f"{row['FEX Name']} | {row['File Path']} | {row['Duplicate Type']}"
                 for _, row in overview_df.sort_values(['FEX Name', 'File Path']).iterrows()
             ]
-            selected_option = st.selectbox("Choose a report to inspect", report_options)
+            selected_option = st.selectbox(
+                "Choose a report to inspect",
+                report_options,
+                key="report_explorer_choice",
+            )
             selected_name, selected_path, _ = [part.strip() for part in selected_option.split('|', 2)]
 
             selected_overview = overview_df[
@@ -2139,8 +2148,8 @@ if submit:
                 r5.metric("Duplicate Type", report_row['Duplicate Type'])
 
                 st.info(
-                    f"This report reads from {report_row['Source Tables'] or 'no detected real source table'}, "
-                    f"uses {report_row['Field Count']} detected fields, has {report_row['Formula Count']} formulas, "
+                    f"Detected source/lookup tables: {report_row['Source Tables'] or 'no detected real source/lookup table'}. "
+                    f"This report uses {report_row['Field Count']} detected fields, has {report_row['Formula Count']} formulas, "
                     f"{report_row['Filter Count']} filters/parameters, and {report_row['Join / Match Count']} JOIN/MATCH rows."
                 )
 
