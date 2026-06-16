@@ -1,4 +1,5 @@
 import re
+import json
 import zipfile
 from io import BytesIO
 from pathlib import Path
@@ -6,6 +7,10 @@ from collections import Counter, defaultdict
 
 import pandas as pd
 import streamlit as st
+try:
+    from openai import OpenAI
+except Exception:
+    OpenAI = None
 from openpyxl import Workbook
 from openpyxl.cell import WriteOnlyCell
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
@@ -88,15 +93,29 @@ FINAL_SUMMARY_WIDTHS = [48, 38]
 
 FILTER_PARAM_HEADERS = [
     'File Path', 'File Name', 'Filter Type', 'Expression', 'Parameter',
-    'Fields Used',
+    'Fields Used', 'Power BI Guidance', 'Suggested Power BI Type',
+    'Suggested Power BI Expression', 'LLM Explanation', 'LLM Warnings',
+    'Needs Manual Review',
 ]
-FILTER_PARAM_WIDTHS = [42, 30, 16, 80, 35, 40]
+FILTER_PARAM_WIDTHS = [42, 30, 16, 80, 35, 40, 55, 24, 80, 70, 60, 20]
+
+FORMULA_MAPPING_HEADERS = [
+    'File Path', 'File Name', 'Formula Source', 'Field Name',
+    'Result Datatype', 'Formula Type', 'Formula', 'Raw Columns Used',
+    'Parameters', 'Power BI Guidance', 'Suggested Power BI Type',
+    'Suggested Power BI Expression', 'LLM Explanation', 'LLM Warnings',
+    'Needs Manual Review',
+]
+FORMULA_MAPPING_WIDTHS = [42, 30, 18, 28, 18, 22, 80, 40, 35, 55, 24, 80, 70, 60, 20]
 
 JOIN_MATCH_HEADERS = [
     'File Path', 'File Name', 'Type', 'From Table', 'From Key',
     'Join Type', 'To Table', 'To Key', 'Output HOLD', 'Raw Statement',
+    'Power BI Guidance', 'Suggested Power BI Type',
+    'Suggested Power BI Expression', 'LLM Explanation', 'LLM Warnings',
+    'Needs Manual Review',
 ]
-JOIN_MATCH_WIDTHS = [42, 30, 18, 28, 32, 18, 28, 32, 24, 90]
+JOIN_MATCH_WIDTHS = [42, 30, 18, 28, 32, 18, 28, 32, 24, 90, 55, 24, 80, 70, 60, 20]
 
 
 def _fill(bg):
@@ -138,6 +157,172 @@ def setup_sheet(ws, headers, widths):
 
     ws.row_dimensions[1].height = 22
     ws.freeze_panes = "A2"
+
+
+def blank_llm_translation(status='Not requested'):
+    return {
+        'suggested_power_bi_type': '',
+        'suggested_power_bi_expression': '',
+        'llm_explanation': '',
+        'llm_warnings': status,
+        'needs_manual_review': 'Yes' if status != 'Not requested' else '',
+    }
+
+
+def get_openai_client():
+    if OpenAI is None:
+        return None
+
+    api_key = st.secrets.get('OPENAI_API_KEY', '')
+    if not api_key or api_key == 'paste_your_openai_api_key_here':
+        return None
+
+    return OpenAI(api_key=api_key)
+
+
+def parse_llm_json(text):
+    text = (text or '').strip()
+    if not text:
+        return {}
+
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+
+    match = re.search(r'\{.*\}', text, flags=re.DOTALL)
+    if match:
+        try:
+            return json.loads(match.group(0))
+        except json.JSONDecodeError:
+            return {}
+
+    return {}
+
+
+def translate_expression_with_llm(client, model, expression_type, expression, context):
+    if not expression:
+        return blank_llm_translation('No raw expression to translate')
+
+    cache_key = (model, expression_type, expression, context)
+    cache = st.session_state.setdefault('llm_translation_cache', {})
+    if cache_key in cache:
+        return cache[cache_key]
+
+    prompt = f"""
+You translate WebFOCUS migration logic into Power BI guidance.
+
+Return only valid JSON with these exact keys:
+suggested_power_bi_type
+suggested_power_bi_expression
+llm_explanation
+llm_warnings
+needs_manual_review
+
+Rules:
+- Prefer DAX calculated column for row-level DEFINE/COMPUTE logic.
+- Prefer DAX measure only when aggregation context is clearly needed.
+- Prefer Power Query M for source shaping, filters before load, joins, merges, and cleanup.
+- For JOIN or MATCH, explain the likely Power Query merge or Power BI relationship approach.
+- Keep table and column names as placeholders when the exact Power BI model name is unknown.
+- Be honest about uncertainty. The result is a migration suggestion, not final production code.
+- Set needs_manual_review to "Yes".
+
+Expression type: {expression_type}
+Context: {context}
+Raw WebFOCUS expression:
+{expression}
+""".strip()
+
+    try:
+        response = client.responses.create(
+            model=model,
+            input=prompt,
+            temperature=0.1,
+        )
+        data = parse_llm_json(response.output_text)
+        result = {
+            'suggested_power_bi_type': str(data.get('suggested_power_bi_type', '')).strip(),
+            'suggested_power_bi_expression': str(data.get('suggested_power_bi_expression', '')).strip(),
+            'llm_explanation': str(data.get('llm_explanation', '')).strip(),
+            'llm_warnings': str(data.get('llm_warnings', '')).strip() or 'Review before using in Power BI.',
+            'needs_manual_review': str(data.get('needs_manual_review', 'Yes')).strip() or 'Yes',
+        }
+    except Exception as e:
+        result = blank_llm_translation(f'LLM error: {e}')
+
+    cache[cache_key] = result
+    return result
+
+
+def add_llm_fields(item, translation):
+    item.update(translation)
+
+
+def apply_llm_translations(parsed_results, llm_options):
+    if not llm_options or not llm_options.get('enabled'):
+        return
+
+    client = get_openai_client()
+    if client is None:
+        st.warning("LLM translation is enabled, but OpenAI is not configured. Check .streamlit/secrets.toml and requirements.txt.")
+        return
+
+    model = llm_options.get('model') or 'gpt-4.1-mini'
+    max_rows = int(llm_options.get('max_rows') or 200)
+    translated_count = 0
+
+    progress = st.progress(0)
+    status = st.empty()
+    status.text("Translating raw expressions with LLM...")
+
+    candidates = []
+    for folder, fex_name, parsed in parsed_results:
+        if parsed is None:
+            continue
+
+        if llm_options.get('formulas'):
+            for item in parsed['formula_mapping']:
+                candidates.append((
+                    item,
+                    item.get('formula', ''),
+                    item.get('formula_source', 'FORMULA'),
+                    f"File={fex_name}; Field={item.get('field', '')}; Source={item.get('formula_source', '')}; Datatype={item.get('format', '')}",
+                ))
+
+        if llm_options.get('filters'):
+            for item in parsed['filter_parameter_mapping']:
+                candidates.append((
+                    item,
+                    item.get('expression', ''),
+                    item.get('type', 'FILTER'),
+                    f"File={fex_name}; Parameters={', '.join(item.get('parameters', []))}; Fields={', '.join(item.get('fields', []))}",
+                ))
+
+        if llm_options.get('joins'):
+            for item in parsed['join_match_mapping']:
+                candidates.append((
+                    item,
+                    item.get('raw_statement', ''),
+                    item.get('mapping_type', 'JOIN/MATCH'),
+                    f"File={fex_name}; From={item.get('from_table', '')}.{item.get('from_key', '')}; To={item.get('to_table', '')}.{item.get('to_key', '')}; Output HOLD={item.get('output_hold', '')}",
+                ))
+
+    total = min(len(candidates), max_rows)
+    for idx, (item, expression, expression_type, context) in enumerate(candidates[:max_rows], start=1):
+        translation = translate_expression_with_llm(client, model, expression_type, expression, context)
+        add_llm_fields(item, translation)
+        translated_count += 1
+        progress.progress(idx / total if total else 1.0)
+
+    if len(candidates) > max_rows:
+        skipped = len(candidates) - max_rows
+        skipped_message = f"Skipped by LLM row limit. Increase the limit to translate the remaining {skipped} rows."
+        for item, _, _, _ in candidates[max_rows:]:
+            add_llm_fields(item, blank_llm_translation(skipped_message))
+
+    progress.progress(1.0)
+    status.text(f"LLM translation complete for {translated_count} row(s).")
 
 
 def normalize_program_name(value):
@@ -1103,6 +1288,12 @@ def build_display_tables(parsed_results, duplicate_records, allowed_program_name
                 'Expression': item['expression'],
                 'Parameter': ', '.join(item['parameters']),
                 'Fields Used': ', '.join(item['fields']),
+                'Power BI Guidance': item['power_bi'],
+                'Suggested Power BI Type': item.get('suggested_power_bi_type', ''),
+                'Suggested Power BI Expression': item.get('suggested_power_bi_expression', ''),
+                'LLM Explanation': item.get('llm_explanation', ''),
+                'LLM Warnings': item.get('llm_warnings', ''),
+                'Needs Manual Review': item.get('needs_manual_review', ''),
             })
 
         for item in parsed['formula_mapping']:
@@ -1116,6 +1307,12 @@ def build_display_tables(parsed_results, duplicate_records, allowed_program_name
                 'Result Datatype': item['format'],
                 'Formula Type': item['formula_type'],
                 'Parameters': ', '.join(item['parameters']),
+                'Power BI Guidance': item['power_bi'],
+                'Suggested Power BI Type': item.get('suggested_power_bi_type', ''),
+                'Suggested Power BI Expression': item.get('suggested_power_bi_expression', ''),
+                'LLM Explanation': item.get('llm_explanation', ''),
+                'LLM Warnings': item.get('llm_warnings', ''),
+                'Needs Manual Review': item.get('needs_manual_review', ''),
             })
 
         for item in parsed['join_match_mapping']:
@@ -1130,6 +1327,12 @@ def build_display_tables(parsed_results, duplicate_records, allowed_program_name
                 'To Key': item['to_key'],
                 'Output HOLD': item['output_hold'],
                 'Raw Statement': item['raw_statement'],
+                'Power BI Guidance': item['power_bi'],
+                'Suggested Power BI Type': item.get('suggested_power_bi_type', ''),
+                'Suggested Power BI Expression': item.get('suggested_power_bi_expression', ''),
+                'LLM Explanation': item.get('llm_explanation', ''),
+                'LLM Warnings': item.get('llm_warnings', ''),
+                'Needs Manual Review': item.get('needs_manual_review', ''),
             })
 
     matched_lookup = defaultdict(list)
@@ -1402,6 +1605,11 @@ def write_filter_parameter_sheet(ws, parsed_results):
                 ', '.join(item['parameters']),
                 ', '.join(item['fields']),
                 item['power_bi'],
+                item.get('suggested_power_bi_type', ''),
+                item.get('suggested_power_bi_expression', ''),
+                item.get('llm_explanation', ''),
+                item.get('llm_warnings', ''),
+                item.get('needs_manual_review', ''),
             ]
 
             for col, val in enumerate(vals, 1):
@@ -1430,6 +1638,11 @@ def write_formula_mapping_sheet(ws, parsed_results):
                 ', '.join(item['raw_fields']),
                 ', '.join(item['parameters']),
                 item['power_bi'],
+                item.get('suggested_power_bi_type', ''),
+                item.get('suggested_power_bi_expression', ''),
+                item.get('llm_explanation', ''),
+                item.get('llm_warnings', ''),
+                item.get('needs_manual_review', ''),
             ]
 
             for col, val in enumerate(vals, 1):
@@ -1483,6 +1696,11 @@ def write_join_match_sheet(ws, parsed_results):
                 item['output_hold'],
                 item['raw_statement'],
                 item['power_bi'],
+                item.get('suggested_power_bi_type', ''),
+                item.get('suggested_power_bi_expression', ''),
+                item.get('llm_explanation', ''),
+                item.get('llm_warnings', ''),
+                item.get('needs_manual_review', ''),
             ]
 
             for col, val in enumerate(vals, 1):
@@ -1706,7 +1924,7 @@ def detail_value_rows(parsed, folder, fex_name):
     return field_inventory_value_rows(parsed, folder, fex_name)
 
 
-def build_output_workbook_cloud_safe(fex_items, allowed_program_names, matched_pairs):
+def build_output_workbook_cloud_safe(fex_items, allowed_program_names, matched_pairs, llm_options=None):
     errors = []
     total = len(fex_items)
 
@@ -1728,6 +1946,7 @@ def build_output_workbook_cloud_safe(fex_items, allowed_program_names, matched_p
         progress.progress(idx / total * 0.50 if total else 1.0)
 
     duplicate_records = build_duplicate_analysis(parsed_results)
+    apply_llm_translations(parsed_results, llm_options)
     counts = duplicate_counts(duplicate_records)
     display_tables = build_display_tables(
         parsed_results,
@@ -1755,6 +1974,7 @@ def build_output_workbook_cloud_safe(fex_items, allowed_program_names, matched_p
     ws_duplicates = _setup_write_only_sheet(wb, 'Duplicate Analysis', DUPLICATE_ANALYSIS_HEADERS, DUPLICATE_ANALYSIS_WIDTHS)
     ws_ra = _setup_write_only_sheet(wb, 'Resource Analyzer Matches', RESOURCE_ANALYZER_HEADERS, RESOURCE_ANALYZER_WIDTHS)
     ws_filters = _setup_write_only_sheet(wb, 'Filters and Parameters', FILTER_PARAM_HEADERS, FILTER_PARAM_WIDTHS)
+    ws_formulas = _setup_write_only_sheet(wb, 'Formula Mapping', FORMULA_MAPPING_HEADERS, FORMULA_MAPPING_WIDTHS)
     ws_join = _setup_write_only_sheet(wb, 'Join Match', JOIN_MATCH_HEADERS, JOIN_MATCH_WIDTHS)
     ws_summary = _setup_write_only_sheet(wb, 'Final Summary', FINAL_SUMMARY_HEADERS, FINAL_SUMMARY_WIDTHS)
 
@@ -1827,6 +2047,30 @@ def build_output_workbook_cloud_safe(fex_items, allowed_program_names, matched_p
             _append_row_values(ws_filters, [
                 folder, fex_name, item['type'], item['expression'],
                 ', '.join(item['parameters']), ', '.join(item['fields']),
+                item['power_bi'],
+                item.get('suggested_power_bi_type', ''),
+                item.get('suggested_power_bi_expression', ''),
+                item.get('llm_explanation', ''),
+                item.get('llm_warnings', ''),
+                item.get('needs_manual_review', ''),
+            ])
+    progress.progress(0.88)
+
+    status.text("Writing Formula Mapping sheet...")
+    for folder, fex_name, parsed in parsed_results:
+        if parsed is None:
+            continue
+        for item in parsed['formula_mapping']:
+            _append_row_values(ws_formulas, [
+                folder, fex_name, item['formula_source'], item['field'],
+                item['format'], item['formula_type'], item['formula'],
+                ', '.join(item['raw_fields']), ', '.join(item['parameters']),
+                item['power_bi'],
+                item.get('suggested_power_bi_type', ''),
+                item.get('suggested_power_bi_expression', ''),
+                item.get('llm_explanation', ''),
+                item.get('llm_warnings', ''),
+                item.get('needs_manual_review', ''),
             ])
     progress.progress(0.92)
 
@@ -1838,7 +2082,12 @@ def build_output_workbook_cloud_safe(fex_items, allowed_program_names, matched_p
             _append_row_values(ws_join, [
                 folder, fex_name, item['mapping_type'], item['from_table'], item['from_key'],
                 item['join_type'], item['to_table'], item['to_key'], item['output_hold'],
-                item['raw_statement'],
+                item['raw_statement'], item['power_bi'],
+                item.get('suggested_power_bi_type', ''),
+                item.get('suggested_power_bi_expression', ''),
+                item.get('llm_explanation', ''),
+                item.get('llm_warnings', ''),
+                item.get('needs_manual_review', ''),
             ])
     progress.progress(0.95)
 
@@ -1885,11 +2134,12 @@ def build_output_workbook_cloud_safe(fex_items, allowed_program_names, matched_p
     )
 
 
-def build_output_workbook(fex_items, allowed_program_names, matched_pairs):
+def build_output_workbook(fex_items, allowed_program_names, matched_pairs, llm_options=None):
     return build_output_workbook_cloud_safe(
         fex_items,
         allowed_program_names,
-        matched_pairs
+        matched_pairs,
+        llm_options,
     )
 
 
