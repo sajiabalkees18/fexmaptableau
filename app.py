@@ -2016,8 +2016,6 @@ def show_table_or_info(df, message):
 if submit:
     st.session_state["analysis_has_run"] = True
     st.session_state.pop("report_explorer_choice", None)
-
-if submit or st.session_state.get("analysis_has_run"):
     try:
         if mode == "Multiple FEX Files":
             if not uploaded_fex_files:
@@ -2095,14 +2093,49 @@ if submit or st.session_state.get("analysis_has_run"):
 
         fn = output_name if output_name.lower().endswith(".xlsx") else f"{output_name}.xlsx"
 
+        st.session_state["analysis_result"] = {
+            "output_stream": output_stream,
+            "errors": errors,
+            "dup_group_count": dup_group_count,
+            "unique_count": unique_count,
+            "unparsed_count": unparsed_count,
+            "migration_count": migration_count,
+            "total_tables": total_tables,
+            "duplicate_counts_map": duplicate_counts_map,
+            "display_tables": display_tables,
+            "selected_fex_count": len(selected_fex_items),
+            "ra_uploaded": ra_uploaded,
+            "fn": fn,
+        }
+
+    except Exception as e:
+        st.error(str(e))
+
+analysis_result = st.session_state.get("analysis_result")
+
+if analysis_result:
+    try:
+        output_stream = analysis_result["output_stream"]
+        errors = analysis_result["errors"]
+        dup_group_count = analysis_result["dup_group_count"]
+        unique_count = analysis_result["unique_count"]
+        unparsed_count = analysis_result["unparsed_count"]
+        migration_count = analysis_result["migration_count"]
+        total_tables = analysis_result["total_tables"]
+        duplicate_counts_map = analysis_result["duplicate_counts_map"]
+        display_tables = analysis_result["display_tables"]
+        selected_fex_count = analysis_result["selected_fex_count"]
+        ra_uploaded = analysis_result["ra_uploaded"]
+        fn = analysis_result["fn"]
+
         st.markdown('<div class="section-label">Analysis Summary</div>', unsafe_allow_html=True)
-        parsed_files = len(selected_fex_items) - unparsed_count
+        parsed_files = selected_fex_count - unparsed_count
         ra_matches = 0
         if ra_uploaded and not display_tables['resource_analyzer'].empty:
             ra_matches = int((display_tables['resource_analyzer']['Match Status'] == 'Matched').sum())
 
         c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Total FEX Files", len(selected_fex_items))
+        c1.metric("Total FEX Files", selected_fex_count)
         c2.metric("Parsed Files", parsed_files)
         c3.metric("Duplicate / Similar", dup_group_count)
         c4.metric("Unparsed", unparsed_count)
