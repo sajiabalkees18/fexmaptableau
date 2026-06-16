@@ -97,25 +97,25 @@ FILTER_PARAM_HEADERS = [
     'Suggested Power BI Expression / Action', 'LLM Notes', 'Needs Manual Review',
     'Review Reason', 'Confidence',
 ]
-FILTER_PARAM_WIDTHS = [42, 30, 16, 80, 35, 40, 55, 24, 80, 70, 60, 20]
+FILTER_PARAM_WIDTHS = [42, 30, 16, 80, 35, 40, 55, 24, 80, 70, 20, 60, 16]
 
 FORMULA_MAPPING_HEADERS = [
     'File Path', 'File Name', 'Formula Source', 'Field Name',
-    'Result Datatype', 'Formula Type', 'Formula', 'Raw Columns Used',
-    'Parameters', 'Power BI Guidance', 'Suggested Power BI Type',
-    'Suggested Power BI Expression / Action', 'LLM Notes', 'Needs Manual Review',
+    'Result Datatype', 'Formula Type', 'Raw WebFOCUS Formula', 'Raw Columns Used',
+    'Parameters', 'Suggested Power BI Type',
+    'Suggested Power BI Expression / Action', 'Needs Manual Review',
     'Review Reason', 'Confidence',
 ]
-FORMULA_MAPPING_WIDTHS = [42, 30, 18, 28, 18, 22, 80, 40, 35, 55, 24, 80, 70, 60, 20]
+FORMULA_MAPPING_WIDTHS = [42, 30, 18, 28, 18, 22, 80, 40, 35, 24, 90, 20, 70, 16]
 
 JOIN_MATCH_HEADERS = [
-    'File Path', 'File Name', 'Type', 'From Table', 'From Key',
-    'Join Type', 'To Table', 'To Key', 'Output HOLD', 'Raw Statement',
-    'Power BI Guidance', 'Suggested Power BI Type',
-    'Suggested Power BI Expression / Action', 'LLM Notes', 'Needs Manual Review',
+    'File Path', 'File Name', 'Mapping Type', 'From Table', 'From Key',
+    'To Table', 'To Key', 'Relationship Cardinality / Join Behavior',
+    'Output HOLD', 'Raw WebFOCUS Statement',
+    'Suggested Power BI Action', 'Needs Manual Review',
     'Review Reason', 'Confidence',
 ]
-JOIN_MATCH_WIDTHS = [42, 30, 18, 28, 32, 18, 28, 32, 24, 90, 55, 24, 80, 70, 60, 20]
+JOIN_MATCH_WIDTHS = [42, 30, 18, 28, 32, 28, 32, 34, 24, 90, 95, 20, 70, 16]
 
 
 def _fill(bg):
@@ -1324,15 +1324,13 @@ def build_display_tables(parsed_results, duplicate_records, allowed_program_name
                 'FEX Name': fex_name,
                 'Formula Source': item['formula_source'],
                 'Field Name': item['field'],
-                'Formula': item['formula'],
-                'Raw Columns Used': ', '.join(item['raw_fields']),
                 'Result Datatype': item['format'],
                 'Formula Type': item['formula_type'],
+                'Raw WebFOCUS Formula': item['formula'],
+                'Raw Columns Used': ', '.join(item['raw_fields']),
                 'Parameters': ', '.join(item['parameters']),
-                'Power BI Guidance': item['power_bi'],
                 'Suggested Power BI Type': item.get('suggested_power_bi_type', ''),
                 'Suggested Power BI Expression / Action': item.get('suggested_power_bi_expression_action', ''),
-                'LLM Notes': item.get('llm_notes', ''),
                 'Needs Manual Review': item.get('needs_manual_review', ''),
                 'Review Reason': item.get('review_reason', ''),
                 'Confidence': item.get('confidence', ''),
@@ -1345,15 +1343,12 @@ def build_display_tables(parsed_results, duplicate_records, allowed_program_name
                 'Mapping Type': item['mapping_type'],
                 'From Table': item['from_table'],
                 'From Key': item['from_key'],
-                'Join Mode': item['join_type'],
                 'To Table': item['to_table'],
                 'To Key': item['to_key'],
+                'Relationship Cardinality / Join Behavior': item['join_type'],
                 'Output HOLD': item['output_hold'],
-                'Raw Statement': item['raw_statement'],
-                'Power BI Guidance': item['power_bi'],
-                'Suggested Power BI Type': item.get('suggested_power_bi_type', ''),
-                'Suggested Power BI Expression / Action': item.get('suggested_power_bi_expression_action', ''),
-                'LLM Notes': item.get('llm_notes', ''),
+                'Raw WebFOCUS Statement': item['raw_statement'],
+                'Suggested Power BI Action': item.get('suggested_power_bi_expression_action', ''),
                 'Needs Manual Review': item.get('needs_manual_review', ''),
                 'Review Reason': item.get('review_reason', ''),
                 'Confidence': item.get('confidence', ''),
@@ -1662,10 +1657,8 @@ def write_formula_mapping_sheet(ws, parsed_results):
                 item['formula'],
                 ', '.join(item['raw_fields']),
                 ', '.join(item['parameters']),
-                item['power_bi'],
                 item.get('suggested_power_bi_type', ''),
                 item.get('suggested_power_bi_expression_action', ''),
-                item.get('llm_notes', ''),
                 item.get('needs_manual_review', ''),
                 item.get('review_reason', ''),
                 item.get('confidence', ''),
@@ -1716,15 +1709,12 @@ def write_join_match_sheet(ws, parsed_results):
                 item['mapping_type'],
                 item['from_table'],
                 item['from_key'],
-                item['join_type'],
                 item['to_table'],
                 item['to_key'],
+                item['join_type'],
                 item['output_hold'],
                 item['raw_statement'],
-                item['power_bi'],
-                item.get('suggested_power_bi_type', ''),
                 item.get('suggested_power_bi_expression_action', ''),
-                item.get('llm_notes', ''),
                 item.get('needs_manual_review', ''),
                 item.get('review_reason', ''),
                 item.get('confidence', ''),
@@ -2093,10 +2083,8 @@ def build_output_workbook_cloud_safe(fex_items, allowed_program_names, matched_p
                 folder, fex_name, item['formula_source'], item['field'],
                 item['format'], item['formula_type'], item['formula'],
                 ', '.join(item['raw_fields']), ', '.join(item['parameters']),
-                item['power_bi'],
                 item.get('suggested_power_bi_type', ''),
                 item.get('suggested_power_bi_expression_action', ''),
-                item.get('llm_notes', ''),
                 item.get('needs_manual_review', ''),
                 item.get('review_reason', ''),
                 item.get('confidence', ''),
@@ -2110,11 +2098,9 @@ def build_output_workbook_cloud_safe(fex_items, allowed_program_names, matched_p
         for item in parsed['join_match_mapping']:
             _append_row_values(ws_join, [
                 folder, fex_name, item['mapping_type'], item['from_table'], item['from_key'],
-                item['join_type'], item['to_table'], item['to_key'], item['output_hold'],
-                item['raw_statement'], item['power_bi'],
-                item.get('suggested_power_bi_type', ''),
+                item['to_table'], item['to_key'], item['join_type'], item['output_hold'],
+                item['raw_statement'],
                 item.get('suggested_power_bi_expression_action', ''),
-                item.get('llm_notes', ''),
                 item.get('needs_manual_review', ''),
                 item.get('review_reason', ''),
                 item.get('confidence', ''),
