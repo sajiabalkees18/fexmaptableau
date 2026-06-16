@@ -110,12 +110,12 @@ FORMULA_MAPPING_WIDTHS = [42, 30, 18, 28, 18, 22, 80, 40, 35, 24, 90, 20, 70, 16
 
 JOIN_MATCH_HEADERS = [
     'File Path', 'File Name', 'Mapping Type', 'From Table', 'From Key',
-    'To Table', 'To Key', 'Relationship Cardinality / Join Behavior',
+    'To Table', 'To Key', 'WebFOCUS Join Mode',
     'Output HOLD', 'Raw WebFOCUS Statement',
     'Suggested Power BI Action', 'Needs Manual Review',
     'Review Reason', 'Confidence',
 ]
-JOIN_MATCH_WIDTHS = [42, 30, 18, 28, 32, 28, 32, 34, 24, 90, 95, 20, 70, 16]
+JOIN_MATCH_WIDTHS = [42, 30, 18, 28, 32, 28, 32, 24, 24, 90, 95, 20, 70, 16]
 
 
 def _fill(bg):
@@ -318,15 +318,6 @@ def apply_llm_translations(parsed_results, llm_options):
                     item.get('expression', ''),
                     item.get('type', 'FILTER'),
                     f"File={fex_name}; Parameters={', '.join(item.get('parameters', []))}; Fields={', '.join(item.get('fields', []))}",
-                ))
-
-        if llm_options.get('joins'):
-            for item in parsed['join_match_mapping']:
-                candidates.append((
-                    item,
-                    item.get('raw_statement', ''),
-                    item.get('mapping_type', 'JOIN/MATCH'),
-                    f"File={fex_name}; From={item.get('from_table', '')}.{item.get('from_key', '')}; To={item.get('to_table', '')}.{item.get('to_key', '')}; Output HOLD={item.get('output_hold', '')}",
                 ))
 
     total = min(len(candidates), max_rows)
@@ -606,6 +597,45 @@ def suggest_output_format(fmt):
     return 'Map to Power BI report, export, or dataflow based on usage.'
 
 
+def suggest_join_power_bi_action(from_table, from_key, join_mode, to_table, to_key):
+    from_ref = f"{from_table}[{from_key}]" if from_table and from_key else "FROM_TABLE[FROM_KEY]"
+    to_ref = f"{to_table}[{to_key}]" if to_table and to_key else "TO_TABLE[TO_KEY]"
+
+    action = (
+        f"Create relationship:\n{from_ref} -> {to_ref}\n\n"
+        f"Alternative: Power Query Merge {from_table or 'FROM_TABLE'} with {to_table or 'TO_TABLE'} "
+        f"on {from_key or 'FROM_KEY'} = {to_key or 'TO_KEY'} if columns from {to_table or 'TO_TABLE'} "
+        f"must be physically added before reporting."
+    )
+
+    if str(join_mode or '').upper() == 'JOIN TO ALL':
+        action += (
+            "\n\nWebFOCUS TO ALL suggests multi-row matching may exist. Review key uniqueness, "
+            "cardinality, and filter direction before implementing."
+        )
+
+    return action
+
+
+def suggest_join_review_reason(join_mode):
+    if str(join_mode or '').upper() == 'JOIN TO ALL':
+        return 'JOIN TO ALL can imply one-to-many or many-to-one behavior. Confirm key uniqueness, cardinality, and filter direction.'
+    return 'Confirm whether this should be a model relationship or a Power Query merge, and verify key uniqueness/cardinality.'
+
+
+def suggest_match_power_bi_action(first_table, to_tables, keys, hold):
+    table_text = ', '.join([t for t in [first_table, to_tables] if t])
+    key_text = keys or 'matched key fields'
+    hold_text = f" Output HOLD table: {hold}." if hold else ''
+
+    return (
+        f"MATCH FILE creates a combined/intermediate result from {table_text} using {key_text}."
+        f"{hold_text}\n\n"
+        "Rebuild as a Power Query staging query or dataflow. Review OLD/NEW/AFTER/MORE behavior "
+        "manually before choosing merge vs append."
+    )
+
+
 def classify_field_role(field_name, source_name_set, calculated_name_set):
     in_source = field_name in source_name_set
     in_calc = field_name in calculated_name_set
@@ -810,6 +840,17 @@ def extract_join_match_mapping(text):
             'output_hold': '',
             'raw_statement': raw_stmt,
             'power_bi': 'Use model relationship or Power Query merge; TO ALL usually maps to one-to-many/many-to-one relationship behavior.',
+            'suggested_power_bi_type': 'Model relationship / Power Query merge',
+            'suggested_power_bi_expression_action': suggest_join_power_bi_action(
+                from_table,
+                from_key,
+                join_type,
+                to_table,
+                to_key,
+            ),
+            'needs_manual_review': 'Yes',
+            'review_reason': suggest_join_review_reason(join_type),
+            'confidence': 'High',
         })
 
     match_block_pattern = re.compile(
@@ -838,6 +879,16 @@ def extract_join_match_mapping(text):
             'output_hold': hold,
             'raw_statement': normalize_expression(match.group(0)),
             'power_bi': 'Use Power Query append/merge or model relationships depending on MATCH logic and AFTER/MORE usage.',
+            'suggested_power_bi_type': 'Power Query staging query / dataflow',
+            'suggested_power_bi_expression_action': suggest_match_power_bi_action(
+                first_table,
+                ', '.join(dict.fromkeys(all_tables[1:])),
+                ', '.join(keys),
+                hold,
+            ),
+            'needs_manual_review': 'Yes',
+            'review_reason': 'MATCH FILE behavior depends on full OLD/NEW/AFTER/MORE logic and should be manually rebuilt as merge, append, or staging logic.',
+            'confidence': 'Medium',
         })
 
     return rows
@@ -1345,7 +1396,7 @@ def build_display_tables(parsed_results, duplicate_records, allowed_program_name
                 'From Key': item['from_key'],
                 'To Table': item['to_table'],
                 'To Key': item['to_key'],
-                'Relationship Cardinality / Join Behavior': item['join_type'],
+                'WebFOCUS Join Mode': item['join_type'],
                 'Output HOLD': item['output_hold'],
                 'Raw WebFOCUS Statement': item['raw_statement'],
                 'Suggested Power BI Action': item.get('suggested_power_bi_expression_action', ''),
@@ -2262,7 +2313,6 @@ with ra_col:
     )
     llm_translate_formulas = False
     llm_translate_filters = False
-    llm_translate_joins = False
     llm_max_rows = 200
     llm_model = "gpt-4.1-mini"
 
@@ -2282,13 +2332,12 @@ with ra_col:
         )
         llm_translate_formulas = st.checkbox("Formula Mapping", value=True)
         llm_translate_filters = st.checkbox("Filters & Parameters", value=True)
-        llm_translate_joins = st.checkbox("JOIN / MATCH Mapping", value=True)
+        st.caption("JOIN/MATCH is handled automatically with rule-based Power BI guidance.")
 
 llm_options = {
     "enabled": use_llm_translation,
     "formulas": llm_translate_formulas,
     "filters": llm_translate_filters,
-    "joins": llm_translate_joins,
     "max_rows": llm_max_rows,
     "model": llm_model,
 }
