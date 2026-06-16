@@ -218,41 +218,32 @@ def read_resource_analyzer_file(uploaded_ra_file):
         st.warning(f"Resource Analyzer file could not be read properly: {e}")
         return program_names, raw_values
 
-    with st.expander("Resource Analyzer Debug Details"):
-        for sheet_name, df in df_map.items():
-            if df is None or df.empty:
-                continue
 
-            df = df.fillna('')
+    for sheet_name, df in df_map.items():
+        if df is None or df.empty:
+           continue
 
-            st.write(f"Scanning sheet: {sheet_name}")
-            st.write(f"Rows: {df.shape[0]}, Columns: {df.shape[1]}")
+        df = df.fillna('')
 
-            preview_values = []
+        preview_values = []
 
-            for row_index in range(df.shape[0]):
-                row_values = df.iloc[row_index].astype(str).tolist()
+        for row_index in range(df.shape[0]):
+            row_values = df.iloc[row_index].astype(str).tolist()
 
-                for value in row_values:
-                    value = str(value).strip()
+            for value in row_values:
+                value = str(value).strip()
 
-                    if not value or value.lower() == 'nan':
-                        continue
+                if not value or value.lower() == 'nan':
+                    continue
 
-                    preview_values.append(value)
+                preview_values.append(value)
 
-                    extracted = extract_program_tokens_from_text(value)
+                extracted = extract_program_tokens_from_text(value)
 
-                    for item in extracted:
-                        if item:
-                            program_names.add(item)
-                            raw_values.append((value, item))
-
-            st.write("First values found in Resource Analyzer file:")
-            st.write(preview_values[:50])
-
-        st.write("Detected Resource Analyzer program names:")
-        st.write(sorted(program_names))
+                for item in extracted:
+                    if item:
+                        program_names.add(item)
+                        raw_values.append((value, item))
 
     return program_names, raw_values
 
