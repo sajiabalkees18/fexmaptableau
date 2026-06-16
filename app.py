@@ -66,11 +66,12 @@ FIELD_TYPE_COLORS = {
 }
 
 FIELD_INVENTORY_HEADERS = [
-    'File Path', 'File Name', 'Source Table', 'Fields Used', 'Field Origin',
-    'Field Role', 'Formula Used', 'Raw Fields Used', 'Result Datatype',
-    'Parameters', 'Formula Source', 'Is Field Shown In Report', 'Output Type',
+    'File Path', 'File Name', 'Source Table', 'File Def', 'Fields Used',
+    'Field Origin', 'Field Role', 'Formula Used', 'Raw Fields Used',
+    'Result Datatype', 'Formula Source', 'Is Field Shown In Report',
+    'Output Type',
 ]
-FIELD_INVENTORY_WIDTHS = [42, 30, 28, 32, 18, 24, 70, 40, 18, 32, 18, 24, 38]
+FIELD_INVENTORY_WIDTHS = [42, 30, 28, 55, 32, 18, 24, 70, 40, 18, 18, 24, 38]
 
 DUPLICATE_ANALYSIS_HEADERS = [
     'Duplicate Category', 'Group ID', 'Group Size', 'File Path', 'File Name',
@@ -442,6 +443,17 @@ def extract_hold_names(text):
     return hold_names
 
 
+def extract_file_definitions(text):
+    file_defs = {}
+
+    for match in re.finditer(r'^\s*FILEDEF\s+(\S+)\s+(.+?)\s*$', text, re.IGNORECASE | re.MULTILINE):
+        name = match.group(1).strip().upper()
+        statement = normalize_expression(match.group(0))
+        file_defs[name] = statement
+
+    return file_defs
+
+
 def is_hold_like_table(table_name, explicit_hold_names=None):
     if not table_name:
         return False
@@ -645,6 +657,7 @@ def parse_fex(fex_text):
 
     result = {
         'sources': [],
+        'file_definitions': extract_file_definitions(text),
         'define_fields': [],
         'compute_fields': [],
         'sum_real': [],
@@ -1490,6 +1503,7 @@ def field_inventory_value_rows(parsed, folder, fex_name):
     rows = []
     source_name_set = parsed['source_name_set']
     calculated_name_set = parsed['calculated_name_set']
+    file_definitions = parsed.get('file_definitions', {})
     shown_fields = {
         f['field'].upper()
         for f in (
@@ -1509,24 +1523,24 @@ def field_inventory_value_rows(parsed, folder, fex_name):
         formula='',
         raw_fields='',
         result_datatype='',
-        parameters='',
         formula_source='',
         is_shown=None,
     ):
         field_upper = field_name.upper()
         shown = 'Yes' if (is_shown if is_shown is not None else field_upper in shown_fields) else 'No'
+        file_def = file_definitions.get(str(source_table).upper(), '')
 
         rows.append([
             folder,
             fex_name,
             source_table,
+            file_def,
             field_name,
             field_origin,
             field_role,
             formula,
             raw_fields,
             result_datatype,
-            parameters,
             formula_source,
             shown,
             output_type,
@@ -1551,7 +1565,6 @@ def field_inventory_value_rows(parsed, folder, fex_name):
             f['formula'],
             ', '.join(f['raw_fields']),
             f.get('format', ''),
-            ', '.join(extract_parameters(f['formula'])),
             'DEFINE',
         )
 
@@ -1564,7 +1577,6 @@ def field_inventory_value_rows(parsed, folder, fex_name):
             f['formula'],
             ', '.join(f['raw_fields']),
             f.get('format', ''),
-            ', '.join(extract_parameters(f['formula'])),
             'COMPUTE',
         )
 
@@ -1647,7 +1659,7 @@ def build_output_workbook_cloud_safe(fex_items, allowed_program_names, matched_p
             continue
         try:
             for row_values in field_inventory_value_rows(parsed, folder, fex_name):
-                origin = row_values[4]
+                origin = row_values[5]
                 if origin == 'DB':
                     bg, fg = COLORS['source']
                 elif row_values[10] == 'DEFINE':
