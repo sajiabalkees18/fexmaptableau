@@ -894,6 +894,367 @@ def extract_join_match_mapping(text):
     return rows
 
 
+
+
+def source_type_from_reference(source_name, raw_reference):
+    combined = f"{source_name} {raw_reference}".upper()
+
+    if '.CSV' in combined:
+        return 'CSV'
+    if any(ext in combined for ext in ['.XLS', '.XLSX']):
+        return 'Excel'
+    if any(ext in combined for ext in ['.TXT', '.DAT', '.FTM']):
+        return 'Flat file'
+    if 'DISK' in combined:
+        return 'File'
+    if source_name and '.' in source_name:
+        return 'Database / synonym'
+    return 'WebFOCUS synonym / table'
+
+
+def suggested_stage_name(prefix, source_name):
+    clean = normalize_program_name(source_name).title().replace('_', '')
+    return f"{prefix}_{clean}" if clean else f"{prefix}_Table"
+
+
+def extract_source_inventory(parsed):
+    rows = []
+    file_definitions = parsed.get('file_definitions', {})
+    sources = list(dict.fromkeys(parsed.get('real_sources', []) + parsed.get('sources', [])))
+
+    for source in sources:
+        raw_reference = file_definitions.get(str(source).upper(), '')
+        source_type = source_type_from_reference(source, raw_reference)
+        layer = suggested_stage_name('stg', source)
+
+        if source_type in {'CSV', 'Excel', 'Flat file', 'File'}:
+            action = f"Create Power Query source query {layer} from the FILEDEF path."
+        elif source_type == 'Database / synonym':
+            action = f"Create Power Query or SQL source query {layer} from the database/synonym reference."
+        else:
+            action = f"Create Power Query staging query {layer}; confirm the synonym's physical source."
+
+        if not raw_reference:
+            action += " FILEDEF was not found, so validate the physical source manually."
+
+        rows.append({
+            'Source Name': source,
+            'Detected Source Type': source_type,
+            'FILEDEF / Raw Source Reference': raw_reference,
+            'Suggested Power BI Layer': layer,
+            'Suggested Power BI Action': action,
+            'Notes': 'Intermediate HOLD table' if is_hold_like_table(source, parsed.get('hold_names')) else 'Original report source',
+        })
+
+    return rows
+
+
+def extract_table_blocks(text):
+    pattern = re.compile(
+        r'\b(TABLE|GRAPH)\s+FILE\s+(\S+)\s*(.*?)(?=\nEND\b|\nTABLE\s+FILE\b|\nGRAPH\s+FILE\b|\Z)',
+        re.IGNORECASE | re.DOTALL
+    )
+    return list(pattern.finditer(text))
+
+
+def summarize_table_block(block):
+    parts = []
+    upper = block.upper()
+
+    if re.search(r'\bSUM\b', upper):
+        parts.append('aggregates measures')
+    if re.search(r'\bPRINT\b', upper):
+        parts.append('selects/detail rows')
+    if re.search(r'\bCOMPUTE\b', upper):
+        parts.append('creates computed fields')
+    if re.search(r'\bWHERE\b|\bIF\b', upper):
+        parts.append('filters rows')
+    if re.search(r'\bACROSS\b', upper):
+        parts.append('pivots categories with ACROSS')
+    if re.search(r'\bHOLD\b|\bPCHOLD\b', upper):
+        parts.append('writes an output/HOLD table')
+
+    return '; '.join(parts) if parts else 'reads source table'
+
+
+def extract_key_fields(block):
+    keys = []
+    for label, pattern in [
+        ('BY', r'\bBY\s+([A-Za-z_][\w.]*)'),
+        ('ACROSS', r'\bACROSS\s+([A-Za-z_][\w.]*)'),
+    ]:
+        for value in re.findall(pattern, block, re.IGNORECASE):
+            if value.upper() not in {'TABLE', 'ON', 'END'}:
+                keys.append(f"{label} {value}")
+    return ', '.join(dict.fromkeys(keys))
+
+
+def extract_block_formulas(block):
+    formulas = []
+    for field, formula in re.findall(
+        r'\bCOMPUTE\s+([A-Za-z_]\w*)\s*/\s*[A-Za-z0-9%.]+\s*=\s*(.*?);',
+        block,
+        re.IGNORECASE | re.DOTALL
+    ):
+        formulas.append(f"{field} = {normalize_expression(formula)}")
+    return '\n'.join(formulas)
+
+
+def extract_block_filters(block):
+    filters = []
+    for kind, expr in re.findall(r'^\s*(WHERE|IF)\s+(.+?)(?:;)?\s*$', block, re.IGNORECASE | re.MULTILINE):
+        expr = normalize_expression(expr)
+        if expr and not expr.upper().startswith(('TOTAL ', 'RECORDLIMIT ')):
+            filters.append(f"{kind.upper()} {expr}")
+    return '\n'.join(filters)
+
+
+def extract_block_measures(block, defined_names):
+    ss = re.search(
+        r'(?:SUM|PRINT)\b(.*?)(?=\nBY\b|\nWHERE\b|\nON\s+TABLE\b|\Z)',
+        block,
+        re.IGNORECASE | re.DOTALL
+    )
+    if not ss:
+        return ''
+    return ', '.join(extract_print_sum_fields(ss.group(1), defined_names))
+
+
+def extract_hold_lineage(text, parsed):
+    rows = []
+    clean_text = strip_comments(text)
+    defined_names = {f['field'].upper() for f in parsed.get('define_fields', [])}
+    step_no = 1
+
+    for join in parsed.get('join_match_mapping', []):
+        if join['mapping_type'] != 'JOIN':
+            continue
+
+        rows.append({
+            'Step #': step_no,
+            'Step Type': 'JOIN',
+            'Input Table(s)': f"{join['from_table']}, {join['to_table']}",
+            'What Happens In This Step': f"Joins {join['from_table']}[{join['from_key']}] to {join['to_table']}[{join['to_key']}].",
+            'Output Table': join.get('output_hold', ''),
+            'Output Role': 'Join context',
+            'Key Fields / BY / ACROSS': f"{join['from_key']} = {join['to_key']}",
+            'Formulas Created': '',
+            'Filters Applied': '',
+            'Power BI Table Suggestion': '',
+            'Power BI Action': join.get('suggested_power_bi_expression_action', ''),
+            'Needs Manual Review': join.get('needs_manual_review', 'Yes'),
+        })
+        step_no += 1
+
+    for match in extract_table_blocks(clean_text):
+        command = match.group(1).upper()
+        source = match.group(2)
+        block = match.group(3)
+        hold_match = re.search(
+            r'\bON\s+TABLE\s+(?:PCHOLD|HOLD)(?:\s+AS\s+([A-Za-z_][\w-]*))?(?:\s+FORMAT\s+([A-Za-z0-9_]+))?',
+            block,
+            re.IGNORECASE
+        )
+        output = ''
+        output_role = 'Final Report Dataset'
+
+        if hold_match:
+            output = hold_match.group(1) or 'HOLD'
+            output_role = 'Intermediate HOLD' if hold_match.group(1) else 'Default HOLD'
+
+        measures = extract_block_measures(block, defined_names)
+        keys = extract_key_fields(block)
+        formulas = extract_block_formulas(block)
+        filters = extract_block_filters(block)
+        table_prefix = 'final' if output_role == 'Final Report Dataset' else 'stg'
+        power_bi_table = suggested_stage_name(table_prefix, output or source)
+        action_parts = []
+
+        if output_role in {'Intermediate HOLD', 'Default HOLD'}:
+            action_parts.append('Create this as a Power Query staging query/dataflow step.')
+        else:
+            action_parts.append('Use this as the final semantic model table or visual dataset.')
+        if measures:
+            action_parts.append(f"Rebuild SUM/PRINT fields: {measures}.")
+        if keys:
+            action_parts.append(f"Keep grouping/category fields: {keys}.")
+        if filters:
+            action_parts.append('Apply row filters before load or as report/page filters.')
+        if 'ACROSS' in keys.upper():
+            action_parts.append('For stacked visuals, unpivot ACROSS/category columns into a long table.')
+
+        rows.append({
+            'Step #': step_no,
+            'Step Type': command,
+            'Input Table(s)': source,
+            'What Happens In This Step': summarize_table_block(block),
+            'Output Table': output,
+            'Output Role': output_role,
+            'Key Fields / BY / ACROSS': keys,
+            'Formulas Created': formulas,
+            'Filters Applied': filters,
+            'Power BI Table Suggestion': power_bi_table,
+            'Power BI Action': ' '.join(action_parts),
+            'Needs Manual Review': 'Yes',
+        })
+        step_no += 1
+
+    for match_row in parsed.get('join_match_mapping', []):
+        if match_row['mapping_type'] != 'MATCH FILE':
+            continue
+
+        rows.append({
+            'Step #': step_no,
+            'Step Type': 'MATCH FILE',
+            'Input Table(s)': ', '.join(v for v in [match_row['from_table'], match_row['to_table']] if v),
+            'What Happens In This Step': 'MATCH FILE creates an intermediate combined result.',
+            'Output Table': match_row.get('output_hold', ''),
+            'Output Role': 'Intermediate HOLD' if match_row.get('output_hold') else 'Combined result',
+            'Key Fields / BY / ACROSS': match_row.get('from_key', ''),
+            'Formulas Created': '',
+            'Filters Applied': '',
+            'Power BI Table Suggestion': suggested_stage_name('stg', match_row.get('output_hold') or match_row.get('from_table')),
+            'Power BI Action': match_row.get('suggested_power_bi_expression_action', ''),
+            'Needs Manual Review': match_row.get('needs_manual_review', 'Yes'),
+        })
+        step_no += 1
+
+    return rows
+
+
+def decode_pairs_from_formula(formula):
+    text_value = normalize_expression(formula)
+    match = re.search(r'\bDECODE\s+([A-Za-z_][\w.]*)\s*\((.*?)\)', text_value, re.IGNORECASE)
+    if not match:
+        match = re.search(r'\bDECODE\s+([A-Za-z_][\w.]*)\s+(.*)', text_value, re.IGNORECASE)
+    if not match:
+        return '', []
+
+    source_field = match.group(1)
+    tokens = re.findall(r"'[^']*'|\"[^\"]*\"|\S+", match.group(2).strip())
+    cleaned = [t.strip().strip("'\"") for t in tokens if t.strip()]
+    pairs = []
+
+    for idx in range(0, len(cleaned) - 1, 2):
+        pairs.append((cleaned[idx], cleaned[idx + 1]))
+
+    return source_field, pairs
+
+
+def extract_mapping_table_preview(parsed):
+    rows = []
+
+    for item in parsed.get('formula_mapping', []):
+        if 'Decode/Mapping' not in item.get('formula_type', ''):
+            continue
+
+        source_field, pairs = decode_pairs_from_formula(item.get('formula', ''))
+        if not source_field or not pairs:
+            continue
+
+        table_name = f"map_{source_field}_{item.get('field', 'Value')}"
+        for source_value, mapped_value in pairs:
+            rows.append({
+                'Mapping Table Name': table_name,
+                'Source Field': source_field,
+                'Source Value': source_value,
+                'Mapped Value': mapped_value,
+                'Derived Field': item.get('field', ''),
+                'Suggested Power BI Action': f"Create {table_name} as a mapping table and merge it in Power Query on {source_field}.",
+            })
+
+    return rows
+
+
+def recommend_final_dataset(parsed):
+    final_steps = [
+        row for row in parsed.get('hold_lineage', [])
+        if row.get('Output Role') == 'Final Report Dataset'
+    ]
+    last_step = final_steps[-1] if final_steps else (parsed.get('hold_lineage') or [{}])[-1]
+    measures = ', '.join(dict.fromkeys(
+        f['field'] for f in parsed.get('sum_real', []) + parsed.get('sum_calc', [])
+    ))
+    categories = ', '.join(dict.fromkeys(
+        f['field'] for f in parsed.get('by_real', []) + parsed.get('by_calc', [])
+    ))
+    has_across = any('ACROSS' in row.get('Key Fields / BY / ACROSS', '').upper() for row in parsed.get('hold_lineage', []))
+    has_graph = any(row.get('Step Type') == 'GRAPH' for row in parsed.get('hold_lineage', []))
+
+    if has_across or len([m for m in measures.split(', ') if m]) > 1:
+        shape = 'Long / unpivoted'
+        reason = 'WebFOCUS uses multiple measures or ACROSS-style categories. Power BI stacked charts usually work best when category/type is stored as rows.'
+    else:
+        shape = 'Wide or standard fact table'
+        reason = 'Detected output can likely be rebuilt as a normal fact/dimension model table without forced unpivoting.'
+
+    flow = ' -> '.join(
+        row.get('Output Table') or row.get('Input Table(s)', '')
+        for row in parsed.get('hold_lineage', [])
+        if row.get('Input Table(s)') or row.get('Output Table')
+    )
+
+    return [{
+        'Recommended Final Dataset': last_step.get('Power BI Table Suggestion') or 'final_ReportDataset',
+        'Dataset Shape': shape,
+        'Reason': reason,
+        'Suggested Power BI Visual / Output': 'Power BI chart visual' if has_graph else output_type_text(parsed) or 'Power BI report visual/table',
+        'Source Tables / HOLD Flow': flow,
+        'Measures / Value Columns': measures,
+        'Legend / Category Fields': categories,
+        'Needs Manual Review': 'Yes',
+    }]
+
+
+def build_power_bi_plan(parsed):
+    rows = []
+    step = 1
+
+    for source in parsed.get('source_inventory', []):
+        rows.append({
+            'Plan Step': step,
+            'Power BI Layer': source['Suggested Power BI Layer'],
+            'WebFOCUS Object': source['Source Name'],
+            'What To Build': source['Suggested Power BI Action'],
+            'Why': 'Start with source/staging queries before rebuilding HOLD outputs.',
+            'Manual Review': 'Yes' if not source['FILEDEF / Raw Source Reference'] else 'No',
+        })
+        step += 1
+
+    for lineage in parsed.get('hold_lineage', []):
+        rows.append({
+            'Plan Step': step,
+            'Power BI Layer': lineage['Power BI Table Suggestion'],
+            'WebFOCUS Object': lineage['Output Table'] or lineage['Input Table(s)'],
+            'What To Build': lineage['Power BI Action'],
+            'Why': lineage['What Happens In This Step'],
+            'Manual Review': lineage['Needs Manual Review'],
+        })
+        step += 1
+
+    for mapping in parsed.get('mapping_table_preview', []):
+        rows.append({
+            'Plan Step': step,
+            'Power BI Layer': mapping['Mapping Table Name'],
+            'WebFOCUS Object': mapping['Derived Field'],
+            'What To Build': mapping['Suggested Power BI Action'],
+            'Why': 'DECODE logic is easier to maintain as a lookup/mapping table.',
+            'Manual Review': 'Yes',
+        })
+        step += 1
+
+    for final_dataset in parsed.get('final_dataset_plan', []):
+        rows.append({
+            'Plan Step': step,
+            'Power BI Layer': final_dataset['Recommended Final Dataset'],
+            'WebFOCUS Object': 'Final output',
+            'What To Build': f"Build {final_dataset['Dataset Shape']} dataset for {final_dataset['Suggested Power BI Visual / Output']}.",
+            'Why': final_dataset['Reason'],
+            'Manual Review': final_dataset['Needs Manual Review'],
+        })
+
+    return rows
+
 def parse_fex(fex_text):
     text = strip_comments(fex_text)
     explicit_hold_names = extract_hold_names(text)
@@ -917,6 +1278,11 @@ def parse_fex(fex_text):
         'formula_mapping': [],
         'output_formats': [],
         'join_match_mapping': [],
+        'source_inventory': [],
+        'hold_lineage': [],
+        'mapping_table_preview': [],
+        'final_dataset_plan': [],
+        'power_bi_build_plan': [],
     }
 
     table_src = re.findall(r'TABLE\s+FILE\s+(\S+)', text, re.IGNORECASE)
@@ -1054,6 +1420,11 @@ def parse_fex(fex_text):
     result['filter_parameter_mapping'] = extract_filter_parameter_mapping(text, all_defined_names)
     result['output_formats'] = extract_output_formats(text)
     result['join_match_mapping'] = extract_join_match_mapping(text)
+    result['source_inventory'] = extract_source_inventory(result)
+    result['hold_lineage'] = extract_hold_lineage(text, result)
+    result['mapping_table_preview'] = extract_mapping_table_preview(result)
+    result['final_dataset_plan'] = recommend_final_dataset(result)
+    result['power_bi_build_plan'] = build_power_bi_plan(result)
 
     return result
 
@@ -1312,6 +1683,11 @@ def build_display_tables(parsed_results, duplicate_records, allowed_program_name
     formula_rows = []
     join_rows = []
     duplicate_rows = []
+    source_rows = []
+    lineage_rows = []
+    mapping_rows = []
+    final_dataset_rows = []
+    build_plan_rows = []
 
     for folder, fex_name, parsed in parsed_results:
         dup = duplicate_lookup.get((folder, fex_name), {})
@@ -1326,6 +1702,9 @@ def build_display_tables(parsed_results, duplicate_records, allowed_program_name
             'Formula Count': len(parsed['formula_mapping']) if parsed is not None else 0,
             'Filter Count': len(parsed['filter_parameter_mapping']) if parsed is not None else 0,
             'Join / Match Count': len(parsed['join_match_mapping']) if parsed is not None else 0,
+            'HOLD Lineage Steps': len(parsed['hold_lineage']) if parsed is not None else 0,
+            'Build Plan Steps': len(parsed['power_bi_build_plan']) if parsed is not None else 0,
+            'Recommended Final Dataset': parsed['final_dataset_plan'][0]['Recommended Final Dataset'] if parsed is not None and parsed['final_dataset_plan'] else '',
             'Output Format': output_text,
             'Duplicate Type': dup.get('category', 'Unparsed'),
             'Parse Status': 'Parsed' if parsed is not None else 'Unparsed',
@@ -1405,6 +1784,31 @@ def build_display_tables(parsed_results, duplicate_records, allowed_program_name
                 'Confidence': item.get('confidence', ''),
             })
 
+        for item in parsed['source_inventory']:
+            row = {'File Path': folder, 'File Name': fex_name}
+            row.update(item)
+            source_rows.append(row)
+
+        for item in parsed['hold_lineage']:
+            row = {'File Path': folder, 'File Name': fex_name}
+            row.update(item)
+            lineage_rows.append(row)
+
+        for item in parsed['mapping_table_preview']:
+            row = {'File Path': folder, 'File Name': fex_name}
+            row.update(item)
+            mapping_rows.append(row)
+
+        for item in parsed['final_dataset_plan']:
+            row = {'File Path': folder, 'File Name': fex_name}
+            row.update(item)
+            final_dataset_rows.append(row)
+
+        for item in parsed['power_bi_build_plan']:
+            row = {'File Path': folder, 'File Name': fex_name}
+            row.update(item)
+            build_plan_rows.append(row)
+
     matched_lookup = defaultdict(list)
     for ra_program, fex_name in matched_pairs:
         matched_lookup[ra_program].append(fex_name)
@@ -1424,6 +1828,11 @@ def build_display_tables(parsed_results, duplicate_records, allowed_program_name
         'filters': pd.DataFrame(filter_rows),
         'formulas': pd.DataFrame(formula_rows),
         'joins': pd.DataFrame(join_rows),
+        'sources': pd.DataFrame(source_rows),
+        'lineage': pd.DataFrame(lineage_rows),
+        'mapping_tables': pd.DataFrame(mapping_rows),
+        'final_dataset': pd.DataFrame(final_dataset_rows),
+        'build_plan': pd.DataFrame(build_plan_rows),
         'duplicates': pd.DataFrame(duplicate_rows),
         'resource_analyzer': pd.DataFrame(ra_rows),
     }
@@ -2577,7 +2986,7 @@ if analysis_result:
                 r2.metric("Formulas", int(report_row['Formula Count']))
                 r3.metric("Filters", int(report_row['Filter Count']))
                 r4.metric("JOIN/MATCH", int(report_row['Join / Match Count']))
-                r5.metric("Duplicate Type", report_row['Duplicate Type'])
+                r5.metric("Lineage Steps", int(report_row.get('HOLD Lineage Steps', 0)))
 
                 st.info(
                     f"Detected source/lookup tables: {report_row['Source Tables'] or 'no detected real source/lookup table'}. "
@@ -2585,40 +2994,75 @@ if analysis_result:
                     f"{report_row['Filter Count']} filters/parameters, and {report_row['Join / Match Count']} JOIN/MATCH rows."
                 )
 
-                report_tabs = st.tabs(["Summary", "Fields", "Formulas", "Filters", "JOIN/MATCH", "Duplicates"])
+                report_tabs = st.tabs(["Summary", "Build Plan", "HOLD Lineage", "Sources", "Fields", "Formulas", "Filters", "JOIN/MATCH", "Mappings", "Final Dataset", "Duplicates"])
 
                 with report_tabs[0]:
                     st.dataframe(selected_overview.T.rename(columns={selected_overview.index[0]: "Value"}), use_container_width=True)
 
                 with report_tabs[1]:
+                    df = display_tables['build_plan']
+                    show_table_or_info(
+                        df[(df['File Name'] == selected_name) & (df['File Path'] == selected_path)] if not df.empty else df,
+                        "No build plan rows found for this report.",
+                    )
+
+                with report_tabs[2]:
+                    df = display_tables['lineage']
+                    show_table_or_info(
+                        df[(df['File Name'] == selected_name) & (df['File Path'] == selected_path)] if not df.empty else df,
+                        "No HOLD lineage steps found for this report.",
+                    )
+
+                with report_tabs[3]:
+                    df = display_tables['sources']
+                    show_table_or_info(
+                        df[(df['File Name'] == selected_name) & (df['File Path'] == selected_path)] if not df.empty else df,
+                        "No source inventory rows found for this report.",
+                    )
+
+                with report_tabs[4]:
                     df = display_tables['fields']
                     show_table_or_info(
                         df[(df['File Name'] == selected_name) & (df['File Path'] == selected_path)] if not df.empty else df,
                         "No field rows found for this report.",
                     )
 
-                with report_tabs[2]:
+                with report_tabs[5]:
                     df = display_tables['formulas']
                     show_table_or_info(
                         df[(df['FEX Name'] == selected_name) & (df['File Path'] == selected_path)] if not df.empty else df,
                         "No formula rows found for this report.",
                     )
 
-                with report_tabs[3]:
+                with report_tabs[6]:
                     df = display_tables['filters']
                     show_table_or_info(
                         df[(df['FEX Name'] == selected_name) & (df['File Path'] == selected_path)] if not df.empty else df,
                         "No filters or parameters found for this report.",
                     )
 
-                with report_tabs[4]:
+                with report_tabs[7]:
                     df = display_tables['joins']
                     show_table_or_info(
                         df[(df['File Name'] == selected_name) & (df['File Path'] == selected_path)] if not df.empty else df,
                         "No JOIN/MATCH rows found for this report.",
                     )
 
-                with report_tabs[5]:
+                with report_tabs[8]:
+                    df = display_tables['mapping_tables']
+                    show_table_or_info(
+                        df[(df['File Name'] == selected_name) & (df['File Path'] == selected_path)] if not df.empty else df,
+                        "No DECODE mapping table rows found for this report.",
+                    )
+
+                with report_tabs[9]:
+                    df = display_tables['final_dataset']
+                    show_table_or_info(
+                        df[(df['File Name'] == selected_name) & (df['File Path'] == selected_path)] if not df.empty else df,
+                        "No final dataset plan found for this report.",
+                    )
+
+                with report_tabs[10]:
                     df = display_tables['duplicates']
                     show_table_or_info(
                         df[(df['FEX Name'] == selected_name) & (df['File Path'] == selected_path)] if not df.empty else df,
@@ -2626,13 +3070,17 @@ if analysis_result:
                     )
 
         st.markdown('<div class="section-label">Detailed Results</div>', unsafe_allow_html=True)
-        tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs([
+        tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8, tab9, tab10, tab11 = st.tabs([
             "Overview",
+            "Build Plan",
+            "HOLD Lineage",
+            "Source Inventory",
             "Field Mapping",
             "Filters & Parameters",
             "Formulas",
             "JOIN / MATCH",
-            "Duplicates",
+            "Mapping Tables",
+            "Final Dataset",
             "Resource Analyzer",
         ])
 
@@ -2641,31 +3089,42 @@ if analysis_result:
             show_table_or_info(display_tables['overview'], "No overview rows available.")
 
         with tab2:
+            st.subheader("Power BI Build Plan")
+            show_table_or_info(display_tables['build_plan'], "No build plan rows available.")
+
+        with tab3:
+            st.subheader("HOLD Lineage")
+            show_table_or_info(display_tables['lineage'], "No HOLD lineage rows available.")
+
+        with tab4:
+            st.subheader("Source Inventory")
+            show_table_or_info(display_tables['sources'], "No source inventory rows available.")
+
+        with tab5:
             st.subheader("Field Mapping")
             show_table_or_info(display_tables['fields'], "No field mapping rows available.")
 
-        with tab3:
+        with tab6:
             st.subheader("Filters and Parameters")
             show_table_or_info(display_tables['filters'], "No filter or parameter rows available.")
 
-        with tab4:
+        with tab7:
             st.subheader("DEFINE / COMPUTE Formula Mapping")
             show_table_or_info(display_tables['formulas'], "No formula rows available.")
 
-        with tab5:
+        with tab8:
             st.subheader("JOIN / MATCH Mapping")
             show_table_or_info(display_tables['joins'], "No JOIN/MATCH rows available.")
 
-        with tab6:
-            st.subheader("Duplicate Analysis")
-            st.info(
-                "Exact duplicates have the same source tables, fields, formulas, filters, joins, and outputs. "
-                "Near duplicates share source tables and at least 80% of fields but differ in logic. "
-                "Same Data Source reports share source tables but have different fields or logic."
-            )
-            show_table_or_info(display_tables['duplicates'], "No duplicate rows available.")
+        with tab9:
+            st.subheader("Mapping Tables")
+            show_table_or_info(display_tables['mapping_tables'], "No DECODE mapping table rows available.")
 
-        with tab7:
+        with tab10:
+            st.subheader("Final Dataset Plan")
+            show_table_or_info(display_tables['final_dataset'], "No final dataset plan rows available.")
+
+        with tab11:
             st.subheader("Resource Analyzer")
             if ra_uploaded:
                 show_table_or_info(display_tables['resource_analyzer'], "No Resource Analyzer matches were found.")
