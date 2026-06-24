@@ -4253,24 +4253,6 @@ if analysis_result:
         ai_mode = analysis_result.get("llm_options", {}).get("mode", "Smart")
         overview_df = display_tables['overview']
 
-        st.markdown('<div class="section-label">Inspector Summary</div>', unsafe_allow_html=True)
-        parsed_files = selected_fex_count - unparsed_count
-        ra_matches = 0
-        if ra_uploaded and not display_tables['resource_analyzer'].empty:
-            ra_matches = int((display_tables['resource_analyzer']['Match Status'] == 'Matched').sum())
-
-        c1, c2, c3, c4, c5 = st.columns(5)
-        sql_recommended = int((overview_df['SQL View Need'] == 'Recommended').sum()) if not overview_df.empty else 0
-        needs_review = int((overview_df['Status'] == 'Needs Review').sum()) if not overview_df.empty else 0
-
-        c1.metric("Reports Uploaded", selected_fex_count)
-        c2.metric("Reports Parsed", parsed_files)
-        c3.metric("Sources Found", total_tables)
-        c4.metric("SQL View Recommended", sql_recommended)
-        c5.metric("Need Manual Review", needs_review)
-
-        render_minimal_ai_note(ai_mode)
-
         show_download_button(output_stream, fn, "download_top")
 
         st.markdown('<div class="section-label">Choose a WebFOCUS report to inspect</div>', unsafe_allow_html=True)
