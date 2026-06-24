@@ -896,6 +896,47 @@ def extract_join_match_mapping(text):
 
 
 
+def extract_drilldowns(text):
+    rows = []
+    seen = set()
+    patterns = [
+        re.compile(r'\bURL\s*=\s*([^\s,;]+)', re.IGNORECASE),
+        re.compile(r'\bIBIF_ex\s*=\s*([A-Za-z0-9_.$#/-]+)', re.IGNORECASE),
+        re.compile(r'\bFOCEXURL\s*=?\s*([^\s,;]+)?', re.IGNORECASE),
+    ]
+
+    for pattern in patterns:
+        for match in pattern.finditer(text):
+            raw = normalize_expression(match.group(0))
+            target = ''
+            target_match = re.search(r'\bIBIF_ex\s*=\s*([A-Za-z0-9_.$#/-]+)', raw, re.IGNORECASE)
+            if target_match:
+                target = target_match.group(1)
+            elif match.lastindex:
+                value = match.group(1) or ''
+                if value.lower().endswith('.fex'):
+                    target = value
+
+            context = text[max(0, match.start() - 160): min(len(text), match.end() + 220)]
+            params = extract_parameters(context)
+            fields = extract_candidate_fields(context, set())
+            key = (raw, target, tuple(params), tuple(fields))
+            if key in seen:
+                continue
+            seen.add(key)
+
+            rows.append({
+                'raw_drilldown': raw,
+                'target_report': target,
+                'parameter': ', '.join(params),
+                'fields': ', '.join(fields[:8]),
+                'power_bi_replacement': 'Power BI drillthrough page or page navigation button',
+                'review': 'Confirm target report, passed parameter fields, and expected navigation behavior.',
+            })
+
+    return rows
+
+
 def source_type_from_reference(source_name, raw_reference):
     combined = f"{source_name} {raw_reference}".upper()
 
@@ -1377,6 +1418,7 @@ def parse_fex(fex_text):
         'mapping_table_preview': [],
         'final_dataset_plan': [],
         'power_bi_build_plan': [],
+        'drilldowns': [],
     }
 
     table_src = re.findall(r'TABLE\s+FILE\s+(\S+)', text, re.IGNORECASE)
@@ -1519,6 +1561,7 @@ def parse_fex(fex_text):
     result['mapping_table_preview'] = extract_mapping_table_preview(result)
     result['final_dataset_plan'] = recommend_final_dataset(result)
     result['power_bi_build_plan'] = build_power_bi_plan(result)
+    result['drilldowns'] = extract_drilldowns(text)
 
     return result
 
@@ -1782,6 +1825,7 @@ def build_display_tables(parsed_results, duplicate_records, allowed_program_name
     mapping_rows = []
     final_dataset_rows = []
     build_plan_rows = []
+    drilldown_rows = []
 
     for folder, fex_name, parsed in parsed_results:
         dup = duplicate_lookup.get((folder, fex_name), {})
@@ -1829,6 +1873,7 @@ def build_display_tables(parsed_results, duplicate_records, allowed_program_name
             'Formula Count': len(parsed['formula_mapping']) if parsed is not None else 0,
             'Filter Count': len(parsed['filter_parameter_mapping']) if parsed is not None else 0,
             'Join / Match Count': len(parsed['join_match_mapping']) if parsed is not None else 0,
+            'Drilldown Count': len(parsed['drilldowns']) if parsed is not None else 0,
             'HOLD Lineage Steps': len(parsed['hold_lineage']) if parsed is not None else 0,
             'Build Plan Steps': len(parsed['power_bi_build_plan']) if parsed is not None else 0,
             'Mapping Table Rows': len(parsed['mapping_table_preview']) if parsed is not None else 0,
@@ -1937,6 +1982,11 @@ def build_display_tables(parsed_results, duplicate_records, allowed_program_name
             row.update(item)
             build_plan_rows.append(row)
 
+        for item in parsed['drilldowns']:
+            row = {'File Path': folder, 'File Name': fex_name}
+            row.update(item)
+            drilldown_rows.append(row)
+
     matched_lookup = defaultdict(list)
     for ra_program, fex_name in matched_pairs:
         matched_lookup[ra_program].append(fex_name)
@@ -1961,6 +2011,7 @@ def build_display_tables(parsed_results, duplicate_records, allowed_program_name
         'mapping_tables': pd.DataFrame(mapping_rows),
         'final_dataset': pd.DataFrame(final_dataset_rows),
         'build_plan': pd.DataFrame(build_plan_rows),
+        'drilldowns': pd.DataFrame(drilldown_rows),
         'duplicates': pd.DataFrame(duplicate_rows),
         'resource_analyzer': pd.DataFrame(ra_rows),
     }
@@ -3116,6 +3167,19 @@ def source_role_text(source_name, sql_need):
     return 'Load in Power Query'
 
 
+def recommend_formula_layer(formula_type):
+    text = str(formula_type or '')
+    if 'Decode/Mapping' in text:
+        return 'Mapping table, then SQL View / Power Query merge'
+    if 'Date/Time' in text or 'Concatenation/String' in text or 'Conditional IF' in text:
+        return 'SQL View or Power Query calculated column'
+    if 'Arithmetic' in text:
+        return 'Power Query column or DAX measure depending on aggregation'
+    if 'Parameter-based' in text:
+        return 'Power BI slicer/parameter plus SQL/Power Query filter'
+    return 'Review; likely SQL View or Power Query'
+
+
 def render_start_here(report_row, source_df, lineage_df, join_df, final_df):
     report = report_row.get('FEX Name', report_row.get('Report', 'Selected report'))
     sources = source_df['Source Name'].dropna().astype(str).tolist() if not source_df.empty else []
@@ -3151,6 +3215,19 @@ def render_start_here(report_row, source_df, lineage_df, join_df, final_df):
         """,
         unsafe_allow_html=True,
     )
+    duplicate_type = str(report_row.get('Duplicate Type', 'Unique'))
+    if duplicate_type in {'Exact Duplicate', 'Near Duplicate', 'Same Data Source'}:
+        st.warning(
+            f"Duplicate/variant note: this report is marked as {duplicate_type}. "
+            "Consider building one reusable Power BI report and using slicers/parameters instead of rebuilding separately."
+        )
+    metric_cols = st.columns(6)
+    metric_cols[0].metric("Sources", len(source_df) if source_df is not None else 0)
+    metric_cols[1].metric("HOLD steps", hold_count)
+    metric_cols[2].metric("Joins/Matches", join_count)
+    metric_cols[3].metric("Filters", int(report_row.get('Filter Count', 0) or 0))
+    metric_cols[4].metric("Formulas", int(report_row.get('Formula Count', 0) or 0))
+    metric_cols[5].metric("Drilldowns", int(report_row.get('Drilldown Count', 0) or 0))
 
 
 def render_source_output_flow(report_row, source_df, lineage_df, join_df, final_df):
@@ -3196,10 +3273,11 @@ def render_source_files_tables(source_df, report_row):
 
     df = source_df.copy()
     df['Source'] = df['Source Name']
+    df['How detected'] = df['FILEDEF / Raw Source Reference'].apply(lambda x: 'FILEDEF' if str(x).strip() else 'TABLE FILE / DEFINE FILE')
     df['Type'] = df['Detected Source Type']
     df['Role in Report'] = df['Notes'].replace({'Original report source': 'Source table/file'})
     df['Power BI Action'] = df['Source Name'].apply(lambda x: source_role_text(x, report_row.get('SQL View Need')))
-    show_table_or_info(df[['Source', 'Type', 'Role in Report', 'Power BI Action']], "No source files/tables were detected.")
+    show_table_or_info(df[['Source', 'How detected', 'Type', 'Role in Report', 'Power BI Action']], "No source files/tables were detected.")
 
 
 def render_hold_lineage_inspector(lineage_df, report_row):
@@ -3232,12 +3310,13 @@ def render_joins_matches_inspector(join_df, report_row):
 
     st.write(f"This report has {len(join_df)} JOIN/MATCH operation(s). Because joins can duplicate rows, validate row counts after each join.")
     df = join_df.copy()
+    df['Risk'] = df['Mapping Type'].apply(lambda x: 'High' if str(x).upper() == 'MATCH FILE' else 'Medium')
     df['Join / Match'] = df['Mapping Type']
     df['Left Side'] = df['From Table'].astype(str) + '[' + df['From Key'].astype(str) + ']'
     df['Right Side'] = df['To Table'].astype(str) + '[' + df['To Key'].astype(str) + ']'
     df['Recommended Power BI/SQL Action'] = df['Suggested Power BI Action']
     df['Review'] = df['Review Reason']
-    show_table_or_info(df[['Join / Match', 'Left Side', 'Right Side', 'Recommended Power BI/SQL Action', 'Review']], "No JOIN/MATCH statements were detected.")
+    show_table_or_info(df[['Risk', 'Join / Match', 'Left Side', 'Right Side', 'Recommended Power BI/SQL Action', 'Review']], "No JOIN/MATCH statements were detected.")
 
 
 def render_filters_parameters_inspector(filter_df):
@@ -3259,10 +3338,35 @@ def render_calculations_mappings_inspector(formula_df, mapping_df):
             st.info("No DEFINE/COMPUTE calculations were detected.")
         else:
             df = formula_df.copy()
+            st.subheader("Calculation Groups")
+            group_counts = {
+                'Date parsing': int(df['Formula Type'].astype(str).str.contains('Date/Time', case=False, na=False).sum()),
+                'String / concatenation': int(df['Formula Type'].astype(str).str.contains('Concatenation/String', case=False, na=False).sum()),
+                'Conditional IF logic': int(df['Formula Type'].astype(str).str.contains('Conditional IF', case=False, na=False).sum()),
+                'Numeric measures': int(df['Formula Type'].astype(str).str.contains('Arithmetic', case=False, na=False).sum()),
+                'Mappings / DECODE': int(df['Formula Type'].astype(str).str.contains('Decode/Mapping', case=False, na=False).sum()),
+                'Unknown / review': int(df['Formula Type'].astype(str).str.contains('Direct/Other', case=False, na=False).sum()),
+            }
+            st.dataframe(
+                pd.DataFrame([{'Calculation Group': k, 'Count': v} for k, v in group_counts.items()]),
+                use_container_width=True,
+                hide_index=True,
+            )
             df['WebFOCUS Calculation'] = df['Formula Source'].astype(str) + ' ' + df['Field Name'].astype(str)
             df['Purpose'] = df['Formula Type']
-            df['Power BI Layer'] = df['Suggested Power BI Type'].replace('', 'SQL view or Power Query')
-            show_table_or_info(df[['WebFOCUS Calculation', 'Purpose', 'Raw WebFOCUS Formula', 'Power BI Layer']], "No calculations were detected.")
+            df['Recommended layer'] = df['Formula Type'].apply(recommend_formula_layer)
+            for group_name, pattern in [
+                ('Date parsing', 'Date/Time'),
+                ('String / concatenation', 'Concatenation/String'),
+                ('Conditional IF logic', 'Conditional IF'),
+                ('Numeric measures', 'Arithmetic'),
+                ('Mappings / DECODE', 'Decode/Mapping'),
+                ('Unknown / review', 'Direct/Other'),
+            ]:
+                group_df = df[df['Formula Type'].astype(str).str.contains(pattern, case=False, na=False)]
+                if not group_df.empty:
+                    with st.expander(f"{group_name} ({len(group_df)})", expanded=False):
+                        show_table_or_info(group_df[['WebFOCUS Calculation', 'Purpose', 'Raw WebFOCUS Formula', 'Recommended layer']], "No calculations were detected.")
     with mapping_tab:
         render_mapping_cards(mapping_df)
 
@@ -3287,13 +3391,180 @@ def sql_view_reasons(report_row, source_df, lineage_df, join_df):
     return reasons
 
 
-def render_sql_view_recommendation_inspector(report_row, source_df, lineage_df, join_df):
+def sql_identifier(value, fallback='cte_step'):
+    text = str(value or '').strip()
+    text = re.sub(r'[^A-Za-z0-9_]+', '_', text)
+    text = text.strip('_').lower()
+    if not text:
+        text = fallback
+    if re.match(r'^\d', text):
+        text = f"t_{text}"
+    return text
+
+
+def sql_source_cte_name(source_name):
+    return f"src_{sql_identifier(source_name, 'source')}"
+
+
+def sql_view_name(report_row):
+    return f"vw_{sql_identifier(Path(str(report_row.get('FEX Name', 'report'))).stem, 'report')}_base"
+
+
+def build_sql_cte_outline(source_df, lineage_df, join_df, report_row):
+    lines = []
+    sources = source_df['Source Name'].dropna().astype(str).tolist() if source_df is not None and not source_df.empty else []
+    hold_outputs = []
+    if lineage_df is not None and not lineage_df.empty and 'Output Table' in lineage_df:
+        hold_outputs = [x for x in lineage_df['Output Table'].dropna().astype(str).tolist() if x]
+
+    lines.extend(sources or ['Detected source tables'])
+    if hold_outputs:
+        lines.append('   ↓')
+        lines.extend(hold_outputs)
+    if join_df is not None and not join_df.empty:
+        lines.append('   ↓')
+        lines.append('JOIN / MATCH logic')
+    lines.append('   ↓')
+    lines.append(sql_view_name(report_row))
+    return '\n'.join(lines)
+
+
+def build_sql_review_todos(source_df, lineage_df, join_df, filter_df, formula_df):
+    todos = [
+        'Verify physical database schema/table names before running this SQL.',
+        'Replace SELECT * with the exact report fields needed.',
+        'Validate row counts and totals against WebFOCUS output.',
+    ]
+    if join_df is not None and not join_df.empty:
+        todos.append('Verify join type, join key formatting, null behavior, duplicates, and cardinality.')
+        if (join_df['Mapping Type'].astype(str) == 'MATCH FILE').any():
+            todos.append('MATCH FILE detected: WebFOCUS MATCH behavior may not equal a normal SQL JOIN. Validate OLD/NEW/AFTER/MORE behavior.')
+        if (join_df['WebFOCUS Join Mode'].astype(str).str.upper() == 'JOIN TO ALL').any():
+            todos.append('JOIN TO ALL detected: confirm one-to-many behavior and whether duplicate expansion is expected.')
+    if filter_df is not None and not filter_df.empty:
+        todos.append('Convert WebFOCUS WHERE/IF filters to SQL WHERE clauses only after confirming parameter behavior.')
+    if formula_df is not None and not formula_df.empty:
+        formula_types = ' '.join(formula_df['Formula Type'].dropna().astype(str).tolist())
+        if 'Decode/Mapping' in formula_types:
+            todos.append('DECODE mappings detected: consider mapping tables or reviewed SQL CASE expressions.')
+        if any(token in formula_types for token in ['Date/Time', 'Parameter-based']):
+            todos.append('Date/time or parameter formulas detected: review SQL dialect-specific conversion logic.')
+    return todos
+
+
+def generate_sql_view_draft(report_row, source_df, lineage_df, join_df, filter_df=None, formula_df=None):
+    view_name = sql_view_name(report_row)
+    sources = source_df['Source Name'].dropna().astype(str).tolist() if source_df is not None and not source_df.empty else []
+    ctes = []
+
+    for source in sources:
+        ctes.append(
+            f"""-- Source table detected from WebFOCUS
+{sql_source_cte_name(source)} AS (
+    SELECT
+        *
+    FROM {source}
+)"""
+        )
+
+    previous_cte = sql_source_cte_name(sources[0]) if sources else 'source_table'
+    hold_rows = []
+    if lineage_df is not None and not lineage_df.empty and 'Output Table' in lineage_df:
+        hold_rows = [
+            row for _, row in lineage_df.sort_values('Step #').iterrows()
+            if str(row.get('Output Table', '')).strip()
+        ]
+
+    for row in hold_rows:
+        hold_name = str(row.get('Output Table', '')).strip()
+        cte_name = sql_identifier(hold_name, f"hold_{row.get('Step #', 'step')}")
+        input_name = str(row.get('Input Table(s)', '')).split(',')[0].strip()
+        from_cte = sql_identifier(input_name, '') or previous_cte
+        if input_name in sources:
+            from_cte = sql_source_cte_name(input_name)
+
+        ctes.append(
+            f"""-- WebFOCUS HOLD equivalent: {hold_name}
+{cte_name} AS (
+    SELECT
+        -- TODO: replace * with fields detected for {hold_name}
+        *
+    FROM {from_cte}
+    -- TODO: apply formulas, aggregations, BY/ACROSS logic, and filters for {hold_name}
+)"""
+        )
+        previous_cte = cte_name
+
+    join_comment_lines = []
+    if join_df is not None and not join_df.empty:
+        for _, row in join_df.iterrows():
+            join_comment_lines.append(
+                f"    -- TODO: {row.get('Mapping Type', 'JOIN')} {row.get('From Table', '')}.{row.get('From Key', '')} "
+                f"to {row.get('To Table', '')}.{row.get('To Key', '')}; verify join type/cardinality"
+            )
+            if row.get('Mapping Type') == 'MATCH FILE':
+                join_comment_lines.append("    -- REVIEW: MATCH FILE may require UNION/FULL OUTER JOIN/staged logic depending on OLD/NEW/AFTER/MORE.")
+
+    filter_comment_lines = []
+    if filter_df is not None and not filter_df.empty:
+        for _, row in filter_df.head(12).iterrows():
+            if row.get('Filter Type') in {'WHERE', 'IF'}:
+                filter_comment_lines.append(f"    -- TODO filter: {row.get('Expression', '')}")
+
+    formula_comment_lines = []
+    if formula_df is not None and not formula_df.empty:
+        for _, row in formula_df.head(12).iterrows():
+            formula_comment_lines.append(f"        -- TODO formula {row.get('Field Name', '')}: {row.get('Raw WebFOCUS Formula', '')}")
+
+    final_cte = sql_identifier(report_row.get('Recommended Final Dataset') or f"final_{Path(str(report_row.get('FEX Name', 'report'))).stem}", 'final_dataset')
+    final_source = previous_cte
+    if not ctes:
+        ctes.append(
+            """-- TODO: no source CTEs were detected
+source_table AS (
+    SELECT *
+    FROM TODO_SOURCE_TABLE
+)"""
+        )
+        final_source = 'source_table'
+
+    ctes.append(
+        f"""-- Final report dataset blueprint
+{final_cte} AS (
+    SELECT
+{chr(10).join(formula_comment_lines) if formula_comment_lines else '        *'}
+    FROM {final_source}
+{chr(10).join(join_comment_lines) if join_comment_lines else '    -- TODO: add JOIN/MATCH logic if required'}
+{chr(10).join(filter_comment_lines) if filter_comment_lines else '    -- TODO: apply fixed filters if required'}
+)"""
+    )
+
+    todo_lines = '\n'.join(f"-- REVIEW: {todo}" for todo in build_sql_review_todos(source_df, lineage_df, join_df, filter_df, formula_df))
+    cte_sql = ',\n\n'.join(ctes)
+    return f"""-- Rule-based SQL View Draft / SQL View Blueprint
+-- Generated from parsed WebFOCUS structure.
+-- This is a starting point, not production-ready SQL.
+{todo_lines}
+
+CREATE VIEW {view_name} AS
+
+WITH
+{cte_sql}
+
+SELECT *
+FROM {final_cte};
+"""
+
+
+def render_sql_view_recommendation_inspector(report_row, source_df, lineage_df, join_df, filter_df=None, formula_df=None):
     need = report_row.get('SQL View Need', 'Needs Review')
-    view_name = f"vw_{Path(str(report_row.get('FEX Name', 'report'))).stem.lower()}_base"
+    view_name = sql_view_name(report_row)
     st.markdown(f"### SQL View Recommended: {'Yes' if need == 'Recommended' else 'Optional' if need == 'Optional' else 'No'}")
     for reason in sql_view_reasons(report_row, source_df, lineage_df, join_df):
         st.write(f"- {reason}")
     st.write(f"**Recommended SQL View Name:** `{view_name}`")
+    st.write("**Preferred:** create this as a database view, then connect Power BI to the view.")
+    st.write("**Alternative:** paste the final reviewed SELECT query into Power BI native SQL query if database permissions do not allow creating views.")
     st.write("**What should go into the SQL view:**")
     st.write("1. Source table loading")
     st.write("2. HOLD-step equivalent logic")
@@ -3305,6 +3576,41 @@ def render_sql_view_recommendation_inspector(report_row, source_df, lineage_df, 
     st.write("2. Report page/table visual")
     st.write("3. Slicers")
     st.write("4. DAX measures only if totals/KPIs are needed")
+
+    st.subheader("SQL CTE Outline")
+    st.code(build_sql_cte_outline(source_df, lineage_df, join_df, report_row), language='text')
+
+    st.subheader("Rule-based SQL View Draft")
+    st.caption(
+        "This SQL is generated from parsed WebFOCUS structure. It is intended as a starting point. "
+        "A developer must verify schemas, data types, formulas, MATCH FILE behavior, joins, and row counts before production use."
+    )
+    sql_draft = generate_sql_view_draft(report_row, source_df, lineage_df, join_df, filter_df, formula_df)
+    st.code(sql_draft, language='sql')
+    st.download_button(
+        "Download .sql",
+        data=sql_draft.encode('utf-8'),
+        file_name=f"{view_name}.sql",
+        mime="text/sql",
+        key=f"download_sql_{report_row.get('FEX Name', 'report')}_{report_row.get('File Path', '')}",
+    )
+
+    with st.expander("Show TODOs / review warnings only"):
+        for todo in build_sql_review_todos(source_df, lineage_df, join_df, filter_df, formula_df):
+            st.write(f"- {todo}")
+
+    with st.expander("Show source trace"):
+        trace_df = pd.DataFrame({
+            'Trace Section': ['Sources', 'HOLD / lineage steps', 'JOIN / MATCH rows', 'Filters / parameters', 'Formulas / calculations'],
+            'Detected Count': [
+                len(source_df) if source_df is not None else 0,
+                len(lineage_df) if lineage_df is not None else 0,
+                len(join_df) if join_df is not None else 0,
+                len(filter_df) if filter_df is not None else 0,
+                len(formula_df) if formula_df is not None else 0,
+            ],
+        })
+        st.dataframe(trace_df, use_container_width=True, hide_index=True)
 
 
 def render_power_bi_approach_inspector(report_row, build_plan_df):
@@ -3338,13 +3644,129 @@ def render_power_bi_approach_inspector(report_row, build_plan_df):
             show_table_or_info(build_plan_df, "No build steps found.")
 
 
-def render_drilldown_output_inspector(report_row, final_df):
+def render_drilldown_output_inspector(report_row, final_df, drilldown_df):
     st.write("This section describes the final output detected from the WebFOCUS report.")
     if final_df is not None and not final_df.empty:
         render_visual_plan(final_df)
     else:
         st.info(report_row.get('Output Format', 'No final output format was detected.'))
-    st.info("URL/drilldown detection can be added here if the report contains WebFOCUS URL or drillthrough syntax.")
+
+    st.subheader("Drilldown / URL Links")
+    if drilldown_df is None or drilldown_df.empty:
+        st.info("No drilldown detected.")
+    else:
+        df = drilldown_df.copy()
+        df['WebFOCUS drilldown'] = df['raw_drilldown']
+        df['Target report'] = df['target_report'].replace('', 'Review target')
+        df['Parameter'] = df['parameter'].replace('', df['fields'])
+        df['Power BI replacement'] = df['power_bi_replacement']
+        show_table_or_info(df[['WebFOCUS drilldown', 'Target report', 'Parameter', 'Power BI replacement']], "No drilldown detected.")
+
+
+def render_power_query_inspector(report_row):
+    sql_needed = report_row.get('SQL View Need') == 'Recommended'
+    if sql_needed:
+        st.write("Power Query should be light cleanup only.")
+        steps = [
+            f"Connect to {sql_view_name(report_row)}",
+            "Set data types",
+            "Rename columns",
+            "Remove unused columns",
+            "Create final report table",
+            "Load to model",
+        ]
+    else:
+        st.write("Power Query should recreate the WebFOCUS staging flow.")
+        steps = [
+            "Load source files/tables",
+            "Create staging queries",
+            "Apply row filters",
+            "Create calculated columns",
+            "Merge source queries",
+            "Create final dataset",
+        ]
+
+    for idx, step in enumerate(steps, start=1):
+        st.checkbox(step, value=False, key=f"pq_inspector_{report_row['FEX Name']}_{idx}")
+
+
+def render_data_model_inspector(report_row, source_df, mapping_df):
+    if report_row.get('SQL View Need') == 'Recommended' and (mapping_df is None or mapping_df.empty):
+        st.write("Recommended data model: Simple flat model from SQL view.")
+        st.info("No complex data model required. Use the SQL view output as the main report table.")
+        return
+
+    st.write("Recommended data model: Fact/report table plus lookup tables where useful.")
+    rows = [{
+        'Table': report_row.get('Recommended Final Dataset') or 'final_report',
+        'Role': 'Fact/report table',
+    }]
+    if mapping_df is not None and not mapping_df.empty:
+        for table_name in sorted(mapping_df['Mapping Table Name'].dropna().unique()):
+            rows.append({'Table': table_name, 'Role': 'Lookup/mapping table'})
+    if source_df is not None and not source_df.empty and len(source_df) > 2:
+        rows.append({'Table': 'Date', 'Role': 'Optional date dimension if date slicing is needed'})
+    st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+
+
+def infer_dax_measure_name(field_name):
+    clean = str(field_name or '').replace('_', ' ').title().strip()
+    if clean:
+        return f"Total {clean}"
+    return "Total Value"
+
+
+def render_dax_inspector(report_row, field_df, formula_df):
+    st.info("Do not move all WebFOCUS DEFINE formulas into DAX. Most row-level formulas should be handled in SQL View or Power Query.")
+    candidates = []
+    if field_df is not None and not field_df.empty:
+        value_words = r'DOLLAR|AMT|AMOUNT|QTY|QUANTITY|POUND|HOUR|HRS|TOTAL|SALES|COST|PRICE|COUNT'
+        field_col = 'Fields Used'
+        if field_col in field_df.columns:
+            for field in field_df[field_col].dropna().astype(str).unique():
+                if re.search(value_words, field, re.IGNORECASE):
+                    candidates.append(field)
+    if not candidates and formula_df is not None and not formula_df.empty:
+        for field in formula_df['Field Name'].dropna().astype(str).head(5):
+            candidates.append(field)
+
+    if not candidates:
+        st.info("No obvious DAX measures detected. Add DAX only for totals, KPIs, or interactive aggregations.")
+        return
+
+    final_table = sql_identifier(report_row.get('Recommended Final Dataset') or 'final_report', 'final_report')
+    for field in list(dict.fromkeys(candidates))[:8]:
+        measure_name = infer_dax_measure_name(field)
+        st.code(f"{measure_name} =\nSUM ( {final_table}[{field}] )", language='DAX')
+
+
+def render_visuals_inspector(report_row, final_df, field_df):
+    output_text = str(report_row.get('Output Format', '')).upper()
+    if 'GRAPH' in output_text:
+        visual_type = 'Chart visual'
+    elif 'VBRSTK' in output_text:
+        visual_type = 'Stacked column chart'
+    elif 'PIE' in output_text:
+        visual_type = 'Pie or donut chart'
+    elif report_row.get('Type') == 'Matrix / pivot report':
+        visual_type = 'Matrix visual'
+    else:
+        visual_type = 'Table visual'
+
+    st.markdown(f"**Recommended Power BI page:** {Path(str(report_row.get('FEX Name', 'report'))).stem.replace('_', ' ').title()}")
+    st.markdown(f"**Visual type:** {visual_type}")
+    rows = []
+    values = []
+    if field_df is not None and not field_df.empty:
+        shown_df = field_df[field_df.get('Is Field Shown In Report', '') == 'Yes'] if 'Is Field Shown In Report' in field_df else field_df
+        for field in shown_df.get('Fields Used', pd.Series(dtype=str)).dropna().astype(str).head(12):
+            if re.search(r'DOLLAR|AMT|AMOUNT|QTY|POUND|HOUR|TOTAL|COUNT|PRICE', field, re.IGNORECASE):
+                values.append(field)
+            else:
+                rows.append(field)
+    st.write(f"Rows / Axis: {', '.join(rows[:8]) or 'Confirm report grouping fields'}")
+    st.write(f"Values: {', '.join(values[:8]) or 'Confirm numeric measure fields'}")
+    st.write("Filters/Slicers: Date, customer/product/order fields, and any WebFOCUS parameters detected.")
 
 
 def render_detailed_report_summary(report_row, source_df, lineage_df, join_df, filter_df, formula_df):
@@ -3621,7 +4043,7 @@ def render_filters_calcs(filter_df, formula_df):
         show_table_or_info(formula_df, "No formulas were detected.")
 
 
-def render_validation_checklist(report_row, join_df, final_df):
+def render_validation_checklist(report_row, join_df, final_df, drilldown_df=None):
     checks = [
         "Compare row count between WebFOCUS output and Power BI dataset.",
         "Validate totals for the main measure/value columns.",
@@ -3635,6 +4057,10 @@ def render_validation_checklist(report_row, join_df, final_df):
         checks.insert(0, "Check join key formatting, nulls, duplicates, and cardinality.")
     if final_df is not None and not final_df.empty and str(final_df.iloc[0].get('Dataset Shape', '')).startswith('Long'):
         checks.append("Confirm unpivoted delay/category rows match the original stacked/matrix output.")
+    if drilldown_df is not None and not drilldown_df.empty:
+        checks.append("Drillthrough opens the correct detail page and passes the expected field/parameter.")
+    if join_df is not None and not join_df.empty and (join_df['Mapping Type'].astype(str) == 'MATCH FILE').any():
+        checks.append("MATCH FILE output validated against WebFOCUS row counts and business totals.")
 
     for idx, item in enumerate(checks, start=1):
         st.checkbox(item, value=False, key=f"validation_{report_row['FEX Name']}_{idx}")
@@ -3811,6 +4237,7 @@ if analysis_result:
                 filter_df = filter_report_df(display_tables['filters'], selected_name, selected_path)
                 join_df = filter_report_df(display_tables['joins'], selected_name, selected_path)
                 duplicate_df = filter_report_df(display_tables['duplicates'], selected_name, selected_path)
+                drilldown_df = filter_report_df(display_tables['drilldowns'], selected_name, selected_path)
 
                 st.subheader(f"Report Inspector: {selected_name}")
 
@@ -3819,7 +4246,7 @@ if analysis_result:
                 r2.metric("Formulas", int(report_row['Formula Count']))
                 r3.metric("Filters", int(report_row['Filter Count']))
                 r4.metric("JOIN/MATCH", int(report_row['Join / Match Count']))
-                r5.metric("Lineage Steps", int(report_row.get('HOLD Lineage Steps', 0)))
+                r5.metric("Drilldowns", int(report_row.get('Drilldown Count', 0)))
 
                 st.info(
                     f"Detected source/lookup tables: {report_row['Source Tables'] or 'no detected real source/lookup table'}. "
@@ -3830,15 +4257,19 @@ if analysis_result:
                 report_tabs = st.tabs([
                     "Start Here",
                     "Source -> Output Flow",
-                    "Source Files / Tables",
-                    "HOLD Lineage",
+                    "Sources / FILEDEF",
+                    "HOLD Steps",
                     "Joins / Matches",
                     "Filters / Parameters",
                     "Calculations / Mappings",
                     "Drilldown / Output",
-                    "SQL View Recommendation",
-                    "Power BI Approach",
-                    "Detailed Report Summary",
+                    "SQL View",
+                    "Power Query",
+                    "Data Model",
+                    "DAX",
+                    "Visuals",
+                    "Validation",
+                    "Detailed Summary",
                     "Technical Evidence",
                 ])
 
@@ -3864,17 +4295,29 @@ if analysis_result:
                     render_calculations_mappings_inspector(formula_df, mapping_df)
 
                 with report_tabs[7]:
-                    render_drilldown_output_inspector(report_row, final_df)
+                    render_drilldown_output_inspector(report_row, final_df, drilldown_df)
 
                 with report_tabs[8]:
-                    render_sql_view_recommendation_inspector(report_row, source_df, lineage_df, join_df)
+                    render_sql_view_recommendation_inspector(report_row, source_df, lineage_df, join_df, filter_df, formula_df)
 
                 with report_tabs[9]:
-                    render_power_bi_approach_inspector(report_row, build_plan_df)
-                    st.subheader("Validation Checklist")
-                    render_validation_checklist(report_row, join_df, final_df)
+                    render_power_query_inspector(report_row)
 
                 with report_tabs[10]:
+                    render_data_model_inspector(report_row, source_df, mapping_df)
+
+                with report_tabs[11]:
+                    render_dax_inspector(report_row, field_df, formula_df)
+
+                with report_tabs[12]:
+                    render_visuals_inspector(report_row, final_df, field_df)
+
+                with report_tabs[13]:
+                    render_manual_review(build_plan_df, join_df, filter_df, formula_df)
+                    st.subheader("Validation Checklist")
+                    render_validation_checklist(report_row, join_df, final_df, drilldown_df)
+
+                with report_tabs[14]:
                     render_detailed_report_summary(report_row, source_df, lineage_df, join_df, filter_df, formula_df)
                     with st.expander("Optional AI explanation", expanded=False):
                         st.caption("This uses at most one AI call for the selected report. It sends compact extracted facts, not the full FEX file.")
@@ -3903,8 +4346,8 @@ if analysis_result:
                                 )
                                 st.write(ai_result.get("suggested_power_bi_expression_action") or ai_result.get("llm_notes") or "No explanation returned.")
 
-                with report_tabs[11]:
-                    raw_tabs = st.tabs(["Summary", "Sources", "Fields", "Formulas", "Filters", "JOIN/MATCH", "Lineage", "Build Plan", "Duplicates"])
+                with report_tabs[15]:
+                    raw_tabs = st.tabs(["Summary", "Sources", "Fields", "Formulas", "Filters", "JOIN/MATCH", "Lineage", "Build Plan", "Drilldowns", "Duplicates"])
                     with raw_tabs[0]:
                         st.dataframe(selected_overview.T.rename(columns={selected_overview.index[0]: "Value"}), use_container_width=True)
                     with raw_tabs[1]:
@@ -3922,6 +4365,8 @@ if analysis_result:
                     with raw_tabs[7]:
                         show_table_or_info(build_plan_df, "No build plan rows found for this report.")
                     with raw_tabs[8]:
+                        show_table_or_info(drilldown_df, "No drilldown rows found for this report.")
+                    with raw_tabs[9]:
                         show_table_or_info(duplicate_df, "No duplicate information found for this report.")
 
         show_download_button(output_stream, fn, "download_bottom")
