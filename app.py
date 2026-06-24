@@ -1704,6 +1704,7 @@ def build_display_tables(parsed_results, duplicate_records, allowed_program_name
             'Join / Match Count': len(parsed['join_match_mapping']) if parsed is not None else 0,
             'HOLD Lineage Steps': len(parsed['hold_lineage']) if parsed is not None else 0,
             'Build Plan Steps': len(parsed['power_bi_build_plan']) if parsed is not None else 0,
+            'Mapping Table Rows': len(parsed['mapping_table_preview']) if parsed is not None else 0,
             'Recommended Final Dataset': parsed['final_dataset_plan'][0]['Recommended Final Dataset'] if parsed is not None and parsed['final_dataset_plan'] else '',
             'Output Format': output_text,
             'Duplicate Type': dup.get('category', 'Unparsed'),
@@ -2661,6 +2662,51 @@ st.markdown(
         border-radius: 8px;
         padding: 14px 16px;
     }
+    .wizard-card {
+        background: #ffffff;
+        border: 1px solid #d9e2ec;
+        border-radius: 8px;
+        padding: 18px 18px 14px 18px;
+        margin-bottom: 14px;
+    }
+    .wizard-card h3 {
+        color: #12355b;
+        font-size: 1.1rem;
+        margin: 0 0 8px 0;
+    }
+    .wizard-card p {
+        color: #334e68;
+        line-height: 1.45;
+        margin: 4px 0 10px 0;
+    }
+    .badge {
+        display: inline-block;
+        padding: 4px 9px;
+        border-radius: 8px;
+        background-color: #eaf2f8;
+        color: #12355b;
+        font-size: 0.78rem;
+        font-weight: 700;
+        margin-right: 6px;
+        margin-bottom: 6px;
+    }
+    .badge-high {
+        background-color: #fde2e1;
+        color: #8a1f17;
+    }
+    .badge-medium {
+        background-color: #fff0d6;
+        color: #805300;
+    }
+    .badge-low {
+        background-color: #def4e4;
+        color: #1f6b37;
+    }
+    .step-title {
+        color: #12355b;
+        font-weight: 800;
+        margin-bottom: 4px;
+    }
     </style>
     """,
     unsafe_allow_html=True,
@@ -2686,8 +2732,8 @@ with st.expander("How to use KashMap", expanded=True):
         1. Upload one or more `.fex` files, or upload a ZIP folder containing FEX files.
         2. Optional: upload a Resource Analyzer Excel/CSV file to match or filter active reports.
         3. Click **Analyze Files**.
-        4. Review the results in the webpage using summary cards, Report Explorer, and tabs.
-        5. Download the full Excel output for migration planning.
+        4. Review report cards first, then open the guided Power BI build plan.
+        5. Use the raw tables only when you need technical detail.
         """
     )
 
@@ -2716,16 +2762,24 @@ with ra_col:
         help="Optional. Upload this only if you want to match/filter reports using Resource Analyzer data.",
     )
     output_name = st.text_input("Output file name", value="KashMap_WebFOCUS_Migration_Output.xlsx")
-    use_llm_translation = st.checkbox(
-        "Generate suggested Power BI expressions using LLM",
-        value=False,
+    ai_usage_mode = st.radio(
+        "AI Usage Mode",
+        ["Off", "Smart", "Full Assist"],
+        index=1,
+        help="Smart mode keeps most analysis rule-based and uses AI only for selected complex items.",
+        horizontal=True,
     )
+    use_llm_translation = ai_usage_mode == "Full Assist"
     llm_translate_formulas = False
     llm_translate_filters = False
     llm_max_rows = 200
     llm_model = "gpt-4.1-mini"
 
-    if use_llm_translation:
+    if ai_usage_mode == "Off":
+        st.caption("AI is off. KashMap will use only rule-based parsing and templates.")
+    elif ai_usage_mode == "Smart":
+        st.caption("Recommended. Rule-based first; AI can be added later only for complex summaries.")
+    else:
         if get_openai_client() is None:
             st.warning("OpenAI is not configured. Check .streamlit/secrets.toml and requirements.txt.")
         else:
@@ -2749,6 +2803,7 @@ llm_options = {
     "filters": llm_translate_filters,
     "max_rows": llm_max_rows,
     "model": llm_model,
+    "mode": ai_usage_mode,
 }
 
 st.markdown('<div class="section-label">Manual Expression Translator</div>', unsafe_allow_html=True)
@@ -2817,6 +2872,320 @@ def show_table_or_info(df, message):
         st.info(message)
     else:
         st.dataframe(df, use_container_width=True, hide_index=True)
+
+
+def filter_report_df(df, fex_name, file_path):
+    if df is None or df.empty:
+        return pd.DataFrame()
+
+    name_col = 'File Name' if 'File Name' in df.columns else 'FEX Name'
+    if name_col not in df.columns or 'File Path' not in df.columns:
+        return pd.DataFrame()
+
+    return df[(df[name_col] == fex_name) & (df['File Path'] == file_path)]
+
+
+def badge(label, level=''):
+    css_class = 'badge'
+    if level:
+        css_class += f' badge-{level}'
+    return f'<span class="{css_class}">{label}</span>'
+
+
+def report_complexity_score(report_row):
+    score = 0
+    score += int(report_row.get('Join / Match Count', 0) or 0) * 2
+    score += int(report_row.get('Formula Count', 0) or 0)
+    score += int(report_row.get('Filter Count', 0) or 0)
+    score += int(report_row.get('HOLD Lineage Steps', 0) or 0)
+    if report_row.get('Duplicate Type') in {'Near Duplicate', 'Same Data Source'}:
+        score += 2
+    if str(report_row.get('Output Format', '')).upper().find('GRAPH') >= 0:
+        score += 2
+    return score
+
+
+def complexity_label(score):
+    if score >= 18:
+        return 'High', 'high'
+    if score >= 9:
+        return 'Medium', 'medium'
+    return 'Low', 'low'
+
+
+def ai_usage_counts(overview_df, ai_mode):
+    if overview_df is None or overview_df.empty:
+        return 0, 0, 0
+
+    scores = [report_complexity_score(row) for _, row in overview_df.iterrows()]
+
+    if ai_mode == 'Off':
+        ai_reports = 0
+    elif ai_mode == 'Smart':
+        ai_reports = sum(1 for score in scores if score >= 18)
+    else:
+        ai_reports = len(scores)
+
+    return ai_reports, len(scores) - ai_reports, ai_reports
+
+
+def render_ai_usage_summary(overview_df, ai_mode):
+    ai_reports, rule_only_reports, estimated_calls = ai_usage_counts(overview_df, ai_mode)
+    a1, a2, a3, a4 = st.columns(4)
+    a1.metric("AI Mode", ai_mode)
+    a2.metric("Rule-only reports", rule_only_reports)
+    a3.metric("Reports using AI", ai_reports)
+    a4.metric("Estimated AI calls", estimated_calls)
+
+
+def estimate_effort_saving(duplicate_counts_map, total_reports):
+    if not total_reports:
+        return "0%"
+
+    duplicate_saving = (
+        duplicate_counts_map.get('exact', 0) * 8
+        + duplicate_counts_map.get('near', 0) * 5
+        + duplicate_counts_map.get('same_source', 0) * 3
+    )
+    base_saving = min(22, total_reports * 2)
+    return f"{min(65, base_saving + duplicate_saving)}%"
+
+
+def report_card_summary(report_row):
+    source_text = report_row.get('Source Tables', '') or 'Source needs review'
+    final_dataset = report_row.get('Recommended Final Dataset', '') or 'final Power BI dataset'
+    output = report_row.get('Output Format', '') or 'Power BI report visual/table'
+    score = report_complexity_score(report_row)
+    risk, risk_level = complexity_label(score)
+
+    return {
+        'title': report_row.get('FEX Name', 'Unknown report'),
+        'source_text': source_text,
+        'final_dataset': final_dataset,
+        'output': output,
+        'risk': risk,
+        'risk_level': risk_level,
+        'badges': [
+            badge('Power Query'),
+            badge('HOLD lineage') if int(report_row.get('HOLD Lineage Steps', 0) or 0) else badge('Direct source'),
+            badge('Mapping tables') if int(report_row.get('Mapping Table Rows', 0) or 0) else badge('No mapping table'),
+            badge(f'{risk} review', risk_level),
+        ],
+    }
+
+
+def render_report_cards(overview_df):
+    st.markdown('<div class="section-label">Report Cards</div>', unsafe_allow_html=True)
+
+    if overview_df is None or overview_df.empty:
+        st.info("No report cards are available yet.")
+        return
+
+    sorted_rows = list(overview_df.sort_values(['FEX Name', 'File Path']).iterrows())
+    for idx in range(0, len(sorted_rows), 2):
+        cols = st.columns(2)
+        for col, (_, row) in zip(cols, sorted_rows[idx:idx + 2]):
+            summary = report_card_summary(row)
+            report_key = f"{row['FEX Name']} | {row['File Path']} | {row['Duplicate Type']}"
+            with col:
+                st.markdown(
+                    f"""
+                    <div class="wizard-card">
+                      <h3>{summary['title']}</h3>
+                      <p><strong>What this becomes:</strong> {summary['final_dataset']}</p>
+                      <p><strong>Sources:</strong> {summary['source_text']}</p>
+                      <p><strong>Output:</strong> {summary['output']}</p>
+                      {''.join(summary['badges'])}
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+                if st.button("Open Build Plan", key=f"open_build_{idx}_{summary['title']}_{row['File Path']}"):
+                    st.session_state["report_explorer_choice"] = report_key
+                    st.rerun()
+
+
+def render_overview_story(report_row, source_df, final_df):
+    source_names = ', '.join(source_df['Source Name'].dropna().astype(str).tolist()) if not source_df.empty else report_row.get('Source Tables', '')
+    final_text = final_df.iloc[0].to_dict() if not final_df.empty else {}
+    dataset_name = final_text.get('Recommended Final Dataset', report_row.get('Recommended Final Dataset', 'final Power BI dataset'))
+    visual = final_text.get('Suggested Power BI Visual / Output', report_row.get('Output Format', 'Power BI visual/table'))
+    shape = final_text.get('Dataset Shape', 'Power BI-ready dataset')
+    score = report_complexity_score(report_row)
+    risk, risk_level = complexity_label(score)
+
+    st.markdown(
+        f"""
+        <div class="wizard-card">
+          <h3>What this WebFOCUS report does</h3>
+          <p>This report starts from <strong>{source_names or 'detected WebFOCUS sources'}</strong>, applies WebFOCUS logic such as filters, formulas, joins, HOLD tables, and grouping, then produces <strong>{visual}</strong>.</p>
+          <p><strong>Power BI version:</strong> build <strong>{dataset_name}</strong> as a <strong>{shape}</strong>, then use it for the final report page or visual.</p>
+          {badge('Build type: Power BI report')}
+          {badge(f'Risk: {risk}', risk_level)}
+          {badge(f'Complexity score: {score}')}
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def render_walkthrough(lineage_df):
+    if lineage_df.empty:
+        st.info("No lineage steps were detected for this report.")
+        return
+
+    for _, row in lineage_df.sort_values('Step #').iterrows():
+        step_title = f"Step {row['Step #']} - {row['Step Type']}: {row['Input Table(s)']}"
+        with st.expander(step_title, expanded=int(row['Step #']) <= 3):
+            st.markdown(f"<div class='step-title'>{row['What Happens In This Step']}</div>", unsafe_allow_html=True)
+            st.write(f"Power BI action: {row['Power BI Action'] or 'Review this step and rebuild it in Power Query or the semantic model.'}")
+            if row.get('Output Table'):
+                st.write(f"Output table: {row['Output Table']} ({row['Output Role']})")
+            if row.get('Power BI Table Suggestion'):
+                st.write(f"Suggested Power BI table/query: {row['Power BI Table Suggestion']}")
+            if row.get('Key Fields / BY / ACROSS'):
+                st.write(f"Keys / grouping: {row['Key Fields / BY / ACROSS']}")
+            if row.get('Formulas Created'):
+                st.code(row['Formulas Created'], language='text')
+            if row.get('Filters Applied'):
+                st.code(row['Filters Applied'], language='text')
+
+
+def render_pipeline(lineage_df, final_df):
+    if lineage_df.empty:
+        st.info("No visual pipeline could be generated.")
+        return
+
+    lines = []
+    for _, row in lineage_df.sort_values('Step #').iterrows():
+        input_value = str(row.get('Input Table(s)', '') or '').strip()
+        output_value = str(row.get('Output Table', '') or row.get('Power BI Table Suggestion', '') or '').strip()
+        action = str(row.get('What Happens In This Step', '') or '').strip()
+        if input_value:
+            lines.append(input_value)
+        if action:
+            lines.append(f"   -> {action}")
+        if output_value:
+            lines.append(output_value)
+        lines.append("")
+
+    if not final_df.empty:
+        final_row = final_df.iloc[0]
+        lines.append(str(final_row.get('Recommended Final Dataset', 'final dataset')))
+        lines.append(f"   -> {final_row.get('Suggested Power BI Visual / Output', 'Power BI visual')}")
+
+    st.code('\n'.join(lines).strip(), language='text')
+
+
+def render_power_query_checklist(build_plan_df):
+    if build_plan_df.empty:
+        st.info("No Power Query checklist was generated.")
+        return
+
+    pq_rows = build_plan_df[
+        build_plan_df['What To Build'].astype(str).str.contains('Power Query|staging|merge|source query|custom column|unpivot', case=False, na=False)
+    ]
+    if pq_rows.empty:
+        pq_rows = build_plan_df
+
+    for _, row in pq_rows.sort_values('Plan Step').iterrows():
+        label = f"Step {row['Plan Step']}: {row['Power BI Layer'] or row['WebFOCUS Object']}"
+        with st.expander(label, expanded=int(row['Plan Step']) <= 4):
+            st.checkbox(row['What To Build'], value=False, key=f"pq_{row['File Name']}_{row['File Path']}_{row['Plan Step']}")
+            st.write(row['Why'])
+            if row.get('Manual Review') == 'Yes':
+                st.warning("Manual review recommended for this step.")
+
+
+def render_mapping_cards(mapping_df):
+    if mapping_df.empty:
+        st.info("No DECODE mapping table rows were detected.")
+        return
+
+    for table_name, group in mapping_df.groupby('Mapping Table Name'):
+        with st.expander(f"{table_name} ({len(group)} rows detected)", expanded=False):
+            first = group.iloc[0]
+            st.write(f"Purpose: map `{first['Source Field']}` values into `{first['Derived Field']}`.")
+            st.write(first['Suggested Power BI Action'])
+            st.dataframe(group.head(25), use_container_width=True, hide_index=True)
+            csv_data = group.to_csv(index=False).encode('utf-8')
+            st.download_button(
+                "Download mapping CSV",
+                data=csv_data,
+                file_name=f"{table_name}.csv",
+                mime="text/csv",
+                key=f"download_{table_name}_{first['File Name']}_{first['File Path']}",
+            )
+
+
+def render_visual_plan(final_df):
+    if final_df.empty:
+        st.info("No final visual recommendation was generated.")
+        return
+
+    for _, row in final_df.iterrows():
+        st.markdown(
+            f"""
+            <div class="wizard-card">
+              <h3>{row['Recommended Final Dataset']}</h3>
+              <p><strong>Dataset shape:</strong> {row['Dataset Shape']}</p>
+              <p><strong>Visual/output:</strong> {row['Suggested Power BI Visual / Output']}</p>
+              <p><strong>Reason:</strong> {row['Reason']}</p>
+              {badge('Review before build', 'medium')}
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        fields = [
+            f"Values: {row['Measures / Value Columns'] or 'Confirm value fields'}",
+            f"Axis/legend/category: {row['Legend / Category Fields'] or 'Confirm category fields'}",
+            f"Source flow: {row['Source Tables / HOLD Flow'] or 'Review source flow'}",
+        ]
+        st.code('\n'.join(fields), language='text')
+
+
+def collect_review_items(build_plan_df, joins_df, filters_df, formulas_df):
+    items = []
+
+    if not build_plan_df.empty:
+        for _, row in build_plan_df[build_plan_df['Manual Review'].astype(str).eq('Yes')].iterrows():
+            items.append(('Medium', row['Power BI Layer'] or row['WebFOCUS Object'], row['Why'], row['What To Build']))
+
+    if not joins_df.empty:
+        for _, row in joins_df.iterrows():
+            priority = 'High' if str(row.get('WebFOCUS Join Mode', '')).upper() == 'JOIN TO ALL' else 'Medium'
+            items.append((priority, 'Join key check', row.get('Review Reason', 'Confirm join behavior.'), row.get('Suggested Power BI Action', 'Review join.')))
+
+    if not filters_df.empty:
+        risky_filters = filters_df[filters_df['Parameter'].astype(str).str.len() > 0]
+        for _, row in risky_filters.iterrows():
+            items.append(('Medium', 'Parameter/filter check', row['Expression'], row['Power BI Guidance']))
+
+    if not formulas_df.empty:
+        risky_formulas = formulas_df[
+            formulas_df['Formula Type'].astype(str).str.contains('Decode/Mapping|Date/Time|Parameter', case=False, na=False)
+        ]
+        for _, row in risky_formulas.iterrows():
+            priority = 'High' if 'Decode/Mapping' in str(row['Formula Type']) else 'Medium'
+            items.append((priority, f"Formula: {row['Field Name']}", row['Raw WebFOCUS Formula'], row['Suggested Power BI Expression / Action'] or 'Review formula rebuild.'))
+
+    return items
+
+
+def render_manual_review(build_plan_df, joins_df, filters_df, formulas_df):
+    items = collect_review_items(build_plan_df, joins_df, filters_df, formulas_df)
+
+    if not items:
+        st.success("No high-priority manual review items were detected.")
+        return
+
+    priority_order = {'High': 0, 'Medium': 1, 'Low': 2}
+    for idx, (priority, title, reason, action) in enumerate(sorted(items, key=lambda x: priority_order.get(x[0], 9)), start=1):
+        level = priority.lower()
+        with st.expander(f"{idx}. {priority} - {title}", expanded=idx <= 5):
+            st.markdown(badge(priority, level if level in {'high', 'medium', 'low'} else ''), unsafe_allow_html=True)
+            st.write(f"Why review: {reason}")
+            st.write(f"Action: {action}")
 
 
 if submit:
@@ -2935,6 +3304,8 @@ if analysis_result:
         selected_fex_count = analysis_result["selected_fex_count"]
         ra_uploaded = analysis_result["ra_uploaded"]
         fn = analysis_result["fn"]
+        ai_mode = analysis_result.get("llm_options", {}).get("mode", "Smart")
+        overview_df = display_tables['overview']
 
         st.markdown('<div class="section-label">Analysis Summary</div>', unsafe_allow_html=True)
         parsed_files = selected_fex_count - unparsed_count
@@ -2943,21 +3314,25 @@ if analysis_result:
             ra_matches = int((display_tables['resource_analyzer']['Match Status'] == 'Matched').sum())
 
         c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Total FEX Files", selected_fex_count)
-        c2.metric("Parsed Files", parsed_files)
-        c3.metric("Duplicate / Similar", dup_group_count)
-        c4.metric("Unparsed", unparsed_count)
+        c1.metric("Reports analyzed", selected_fex_count)
+        c2.metric("Power BI builds", unique_count)
+        c3.metric("Duplicate / variant reports", dup_group_count)
+        c4.metric("Effort saving", estimate_effort_saving(duplicate_counts_map, selected_fex_count))
 
         c5, c6, c7, c8 = st.columns(4)
-        c5.metric("Unique Reports", unique_count)
-        c6.metric("Near Duplicates", duplicate_counts_map.get('near', 0))
-        c7.metric("RA Matches", ra_matches if ra_uploaded else "Optional")
-        c8.metric("Source Tables", total_tables)
+        c5.metric("Parsed files", parsed_files)
+        c6.metric("Source files/tables", total_tables)
+        c7.metric("RA matches", ra_matches if ra_uploaded else "Optional")
+        c8.metric("Unparsed", unparsed_count)
+
+        st.markdown('<div class="section-label">AI Usage Summary</div>', unsafe_allow_html=True)
+        render_ai_usage_summary(overview_df, ai_mode)
 
         show_download_button(output_stream, fn, "download_top")
 
+        render_report_cards(overview_df)
+
         st.markdown('<div class="section-label">Report Explorer</div>', unsafe_allow_html=True)
-        overview_df = display_tables['overview']
         if overview_df.empty:
             st.info("No report rows were available to inspect.")
         else:
@@ -2979,7 +3354,18 @@ if analysis_result:
 
             if not selected_overview.empty:
                 report_row = selected_overview.iloc[0]
-                st.subheader(f"Selected Report: {selected_name}")
+                source_df = filter_report_df(display_tables['sources'], selected_name, selected_path)
+                lineage_df = filter_report_df(display_tables['lineage'], selected_name, selected_path)
+                build_plan_df = filter_report_df(display_tables['build_plan'], selected_name, selected_path)
+                mapping_df = filter_report_df(display_tables['mapping_tables'], selected_name, selected_path)
+                final_df = filter_report_df(display_tables['final_dataset'], selected_name, selected_path)
+                field_df = filter_report_df(display_tables['fields'], selected_name, selected_path)
+                formula_df = filter_report_df(display_tables['formulas'], selected_name, selected_path)
+                filter_df = filter_report_df(display_tables['filters'], selected_name, selected_path)
+                join_df = filter_report_df(display_tables['joins'], selected_name, selected_path)
+                duplicate_df = filter_report_df(display_tables['duplicates'], selected_name, selected_path)
+
+                st.subheader(f"Build Plan: {selected_name}")
 
                 r1, r2, r3, r4, r5 = st.columns(5)
                 r1.metric("Fields", int(report_row['Field Count']))
@@ -2994,80 +3380,56 @@ if analysis_result:
                     f"{report_row['Filter Count']} filters/parameters, and {report_row['Join / Match Count']} JOIN/MATCH rows."
                 )
 
-                report_tabs = st.tabs(["Summary", "Build Plan", "HOLD Lineage", "Sources", "Fields", "Formulas", "Filters", "JOIN/MATCH", "Mappings", "Final Dataset", "Duplicates"])
+                report_tabs = st.tabs([
+                    "Overview",
+                    "Walkthrough",
+                    "Power Query",
+                    "Mapping Tables",
+                    "Visuals",
+                    "Review",
+                    "Raw Data",
+                ])
 
                 with report_tabs[0]:
-                    st.dataframe(selected_overview.T.rename(columns={selected_overview.index[0]: "Value"}), use_container_width=True)
+                    render_overview_story(report_row, source_df, final_df)
+                    st.subheader("Visual Pipeline")
+                    render_pipeline(lineage_df, final_df)
 
                 with report_tabs[1]:
-                    df = display_tables['build_plan']
-                    show_table_or_info(
-                        df[(df['File Name'] == selected_name) & (df['File Path'] == selected_path)] if not df.empty else df,
-                        "No build plan rows found for this report.",
-                    )
+                    render_walkthrough(lineage_df)
 
                 with report_tabs[2]:
-                    df = display_tables['lineage']
-                    show_table_or_info(
-                        df[(df['File Name'] == selected_name) & (df['File Path'] == selected_path)] if not df.empty else df,
-                        "No HOLD lineage steps found for this report.",
-                    )
+                    render_power_query_checklist(build_plan_df)
 
                 with report_tabs[3]:
-                    df = display_tables['sources']
-                    show_table_or_info(
-                        df[(df['File Name'] == selected_name) & (df['File Path'] == selected_path)] if not df.empty else df,
-                        "No source inventory rows found for this report.",
-                    )
+                    render_mapping_cards(mapping_df)
 
                 with report_tabs[4]:
-                    df = display_tables['fields']
-                    show_table_or_info(
-                        df[(df['File Name'] == selected_name) & (df['File Path'] == selected_path)] if not df.empty else df,
-                        "No field rows found for this report.",
-                    )
+                    render_visual_plan(final_df)
 
                 with report_tabs[5]:
-                    df = display_tables['formulas']
-                    show_table_or_info(
-                        df[(df['FEX Name'] == selected_name) & (df['File Path'] == selected_path)] if not df.empty else df,
-                        "No formula rows found for this report.",
-                    )
+                    render_manual_review(build_plan_df, join_df, filter_df, formula_df)
 
                 with report_tabs[6]:
-                    df = display_tables['filters']
-                    show_table_or_info(
-                        df[(df['FEX Name'] == selected_name) & (df['File Path'] == selected_path)] if not df.empty else df,
-                        "No filters or parameters found for this report.",
-                    )
-
-                with report_tabs[7]:
-                    df = display_tables['joins']
-                    show_table_or_info(
-                        df[(df['File Name'] == selected_name) & (df['File Path'] == selected_path)] if not df.empty else df,
-                        "No JOIN/MATCH rows found for this report.",
-                    )
-
-                with report_tabs[8]:
-                    df = display_tables['mapping_tables']
-                    show_table_or_info(
-                        df[(df['File Name'] == selected_name) & (df['File Path'] == selected_path)] if not df.empty else df,
-                        "No DECODE mapping table rows found for this report.",
-                    )
-
-                with report_tabs[9]:
-                    df = display_tables['final_dataset']
-                    show_table_or_info(
-                        df[(df['File Name'] == selected_name) & (df['File Path'] == selected_path)] if not df.empty else df,
-                        "No final dataset plan found for this report.",
-                    )
-
-                with report_tabs[10]:
-                    df = display_tables['duplicates']
-                    show_table_or_info(
-                        df[(df['FEX Name'] == selected_name) & (df['File Path'] == selected_path)] if not df.empty else df,
-                        "No duplicate information found for this report.",
-                    )
+                    raw_tabs = st.tabs(["Summary", "Sources", "Fields", "Formulas", "Filters", "JOIN/MATCH", "Lineage", "Build Plan", "Duplicates"])
+                    with raw_tabs[0]:
+                        st.dataframe(selected_overview.T.rename(columns={selected_overview.index[0]: "Value"}), use_container_width=True)
+                    with raw_tabs[1]:
+                        show_table_or_info(source_df, "No source inventory rows found for this report.")
+                    with raw_tabs[2]:
+                        show_table_or_info(field_df, "No field rows found for this report.")
+                    with raw_tabs[3]:
+                        show_table_or_info(formula_df, "No formula rows found for this report.")
+                    with raw_tabs[4]:
+                        show_table_or_info(filter_df, "No filters or parameters found for this report.")
+                    with raw_tabs[5]:
+                        show_table_or_info(join_df, "No JOIN/MATCH rows found for this report.")
+                    with raw_tabs[6]:
+                        show_table_or_info(lineage_df, "No HOLD lineage steps found for this report.")
+                    with raw_tabs[7]:
+                        show_table_or_info(build_plan_df, "No build plan rows found for this report.")
+                    with raw_tabs[8]:
+                        show_table_or_info(duplicate_df, "No duplicate information found for this report.")
 
         st.markdown('<div class="section-label">Detailed Results</div>', unsafe_allow_html=True)
         tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8, tab9, tab10, tab11 = st.tabs([
