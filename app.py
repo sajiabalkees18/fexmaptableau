@@ -1206,9 +1206,102 @@ def recommend_final_dataset(parsed):
     }]
 
 
+def analyze_sql_view_need(parsed):
+    join_rows = parsed.get('join_match_mapping', [])
+    lineage_rows = parsed.get('hold_lineage', [])
+    formula_rows = parsed.get('formula_mapping', [])
+    mapping_rows = parsed.get('mapping_table_preview', [])
+    output_formats = output_type_text(parsed).upper()
+
+    join_count = len(join_rows)
+    hold_count = sum(1 for row in lineage_rows if 'HOLD' in str(row.get('Output Role', '')).upper())
+    match_count = sum(1 for row in join_rows if row.get('mapping_type') == 'MATCH FILE')
+    join_to_all_count = sum(1 for row in join_rows if str(row.get('join_type', '')).upper() == 'JOIN TO ALL')
+    complex_formula_count = sum(
+        1 for row in formula_rows
+        if any(label in row.get('formula_type', '') for label in ['Decode/Mapping', 'Date/Time', 'Parameter-based'])
+    )
+
+    score = (
+        join_count * 2
+        + hold_count * 2
+        + match_count * 3
+        + join_to_all_count * 3
+        + len(mapping_rows)
+        + complex_formula_count
+    )
+
+    if match_count or join_to_all_count or join_count >= 2 or hold_count >= 2 or score >= 8:
+        need = 'Recommended'
+        reason = 'Complex JOIN/HOLD/MATCH logic is easier to validate and reuse as a SQL view before Power BI.'
+        path = 'SQL View -> Power Query -> DAX -> Visual'
+        action = 'Create SQL view for joins/HOLD logic, then connect Power BI and finish shaping/reporting.'
+    elif join_count == 1 or hold_count == 1 or complex_formula_count >= 2:
+        need = 'Optional'
+        reason = 'The report has moderate shaping logic. Power Query can handle it, but SQL view may be cleaner if reused.'
+        path = 'Power Query -> DAX -> Visual'
+        action = 'Use Power Query first; consider SQL view if performance, reuse, or governance is important.'
+    else:
+        need = 'Not Needed'
+        reason = 'The report appears straightforward enough for Power Query and the Power BI visual layer.'
+        path = 'Power Query -> Visual'
+        action = 'Load source, apply filters/calculations in Power Query, then build the report visual.'
+
+    if 'GRAPH' in output_formats and 'Visual' not in path:
+        path = f"{path} -> Visual"
+
+    return {
+        'need': need,
+        'reason': reason,
+        'build_path': path,
+        'action': action,
+        'score': score,
+    }
+
+
+def infer_report_type(parsed):
+    output_text = output_type_text(parsed).upper()
+    has_graph = any(row.get('Step Type') == 'GRAPH' for row in parsed.get('hold_lineage', []))
+    has_across = any('ACROSS' in row.get('Key Fields / BY / ACROSS', '').upper() for row in parsed.get('hold_lineage', []))
+    join_count = len(parsed.get('join_match_mapping', []))
+    hold_count = sum(1 for row in parsed.get('hold_lineage', []) if 'HOLD' in str(row.get('Output Role', '')).upper())
+
+    if has_graph or 'GRAPH' in output_text:
+        return 'Dashboard / chart'
+    if has_across:
+        return 'Matrix / pivot report'
+    if join_count >= 2 or hold_count >= 2:
+        return 'Complex multi-step report'
+    if parsed.get('sum_real') or parsed.get('sum_calc'):
+        return 'Summary report'
+    return 'Detail table'
+
+
+def infer_report_purpose(fex_name, parsed):
+    base = Path(str(fex_name)).stem.replace('_', ' ').replace('-', ' ').strip()
+    report_type = infer_report_type(parsed).lower()
+    sources = ', '.join(parsed.get('real_sources', [])[:3])
+
+    if sources:
+        return f"{base} {report_type} using {sources}"
+    return f"{base} {report_type}"
+
+
 def build_power_bi_plan(parsed):
     rows = []
     step = 1
+    sql_view = analyze_sql_view_need(parsed)
+
+    if sql_view['need'] in {'Recommended', 'Optional'}:
+        rows.append({
+            'Plan Step': step,
+            'Power BI Layer': 'SQL View',
+            'WebFOCUS Object': 'JOIN/HOLD/MATCH logic',
+            'What To Build': sql_view['action'],
+            'Why': sql_view['reason'],
+            'Manual Review': 'Yes',
+        })
+        step += 1
 
     for source in parsed.get('source_inventory', []):
         rows.append({
@@ -1693,10 +1786,43 @@ def build_display_tables(parsed_results, duplicate_records, allowed_program_name
         dup = duplicate_lookup.get((folder, fex_name), {})
         profile = dup.get('profile') or {}
         output_text = output_type_text(parsed) if parsed is not None else ''
+        sql_view = analyze_sql_view_need(parsed) if parsed is not None else {
+            'need': 'Manual Review',
+            'build_path': 'Needs Review',
+            'action': 'Review parser output before choosing SQL View, Power Query, DAX, or visual layer.',
+            'score': 0,
+        }
+        complexity_score = (
+            len(parsed['formula_mapping'])
+            + len(parsed['filter_parameter_mapping'])
+            + len(parsed['join_match_mapping']) * 2
+            + len(parsed['hold_lineage'])
+        ) if parsed is not None else 999
+        if parsed is None:
+            complexity = 'Manual Review'
+        elif complexity_score >= 18 or sql_view['need'] == 'Recommended':
+            complexity = 'High'
+        elif complexity_score >= 9 or sql_view['need'] == 'Optional':
+            complexity = 'Medium'
+        else:
+            complexity = 'Low'
+        main_source = ''
+        if parsed is not None and parsed.get('real_sources'):
+            main_source = parsed['real_sources'][0]
 
         overview_rows.append({
             'File Path': folder,
             'FEX Name': fex_name,
+            'Report': fex_name,
+            'Purpose': infer_report_purpose(fex_name, parsed) if parsed is not None else 'Needs parser review',
+            'Type': infer_report_type(parsed) if parsed is not None else 'Manual review',
+            'Complexity': complexity,
+            'Duplicate Group': dup.get('group_id') or dup.get('category', 'Unique'),
+            'Main Source': main_source,
+            'SQL View Need': sql_view['need'],
+            'Build Path': sql_view['build_path'],
+            'Power BI Action': sql_view['action'],
+            'Status': 'Needs Review' if complexity in {'High', 'Manual Review'} or sql_view['need'] == 'Recommended' else 'Ready',
             'Source Tables': ', '.join(sorted(profile.get('real_tables', []))),
             'Field Count': len(profile.get('all_fields', [])),
             'Formula Count': len(parsed['formula_mapping']) if parsed is not None else 0,
@@ -2620,7 +2746,7 @@ def build_output_workbook(fex_items, allowed_program_names, matched_pairs, llm_o
     )
 
 
-st.set_page_config(page_title="KashMap", layout="wide")
+st.set_page_config(page_title="Power BI Migration Build Queue", layout="wide")
 
 st.markdown(
     """
@@ -2715,11 +2841,11 @@ st.markdown(
 st.markdown(
     """
     <div class="kash-hero">
-      <div class="kash-title">KashMap</div>
+      <div class="kash-title">Power BI Migration Build Queue</div>
       <div class="kash-subtitle">
-        WebFOCUS to Power BI Migration Helper Tool. Upload WebFOCUS FEX files and optionally add a
-        Resource Analyzer file. KashMap extracts fields, formulas, filters, joins, HOLD/output behavior,
-        duplicate groups, and Resource Analyzer matches for migration planning.
+        WebFOCUS to Power BI build assistant. Upload WebFOCUS FEX files and optionally add a
+        Resource Analyzer file. KashMap groups reports into build plans, highlights SQL View needs,
+        shows duplicate/similar reports, and gives report makers a guided Power BI build queue.
       </div>
     </div>
     """,
@@ -3188,6 +3314,193 @@ def render_manual_review(build_plan_df, joins_df, filters_df, formulas_df):
             st.write(f"Action: {action}")
 
 
+QUEUE_COLUMNS = [
+    'Report',
+    'Purpose',
+    'Type',
+    'Complexity',
+    'Duplicate Group',
+    'Main Source',
+    'SQL View Need',
+    'Build Path',
+    'Power BI Action',
+    'Status',
+    'View',
+]
+
+
+def queue_view_df(overview_df):
+    if overview_df is None or overview_df.empty:
+        return pd.DataFrame(columns=QUEUE_COLUMNS)
+
+    df = overview_df.copy()
+    df['View'] = 'Open build plan below'
+    for col in QUEUE_COLUMNS:
+        if col not in df.columns:
+            df[col] = ''
+    return df[QUEUE_COLUMNS]
+
+
+def show_queue_table(df, message):
+    table_df = queue_view_df(df)
+    if table_df.empty:
+        st.info(message)
+    else:
+        st.dataframe(table_df, use_container_width=True, hide_index=True)
+
+
+def render_build_queue_tabs(overview_df):
+    st.markdown('<div class="section-label">Power BI Migration Build Queue</div>', unsafe_allow_html=True)
+
+    if overview_df is None or overview_df.empty:
+        st.info("No build queue rows are available yet.")
+        return
+
+    all_tab, quick_tab, sql_tab, duplicate_tab, complex_tab, review_tab = st.tabs([
+        "All Reports",
+        "Quick Wins",
+        "SQL View Needed",
+        "Duplicate Groups",
+        "Complex Reports",
+        "Manual Review",
+    ])
+
+    with all_tab:
+        show_queue_table(overview_df, "No reports found.")
+
+    with quick_tab:
+        quick_df = overview_df[
+            (overview_df['Complexity'] == 'Low')
+            & (overview_df['SQL View Need'] == 'Not Needed')
+            & (overview_df['Status'] == 'Ready')
+        ]
+        show_queue_table(quick_df, "No quick wins detected yet.")
+
+    with sql_tab:
+        sql_df = overview_df[overview_df['SQL View Need'].isin(['Recommended', 'Optional'])]
+        show_queue_table(sql_df, "No SQL View reports detected.")
+
+    with duplicate_tab:
+        dup_df = overview_df[overview_df['Duplicate Type'].isin(['Exact Duplicate', 'Near Duplicate', 'Same Data Source'])]
+        show_queue_table(dup_df, "No duplicate or similar report groups detected.")
+
+    with complex_tab:
+        complex_df = overview_df[overview_df['Complexity'].isin(['High', 'Manual Review'])]
+        show_queue_table(complex_df, "No complex reports detected.")
+
+    with review_tab:
+        review_df = overview_df[
+            (overview_df['Status'] == 'Needs Review')
+            | (overview_df['SQL View Need'] == 'Recommended')
+            | (overview_df['Complexity'] == 'Manual Review')
+        ]
+        show_queue_table(review_df, "No manual review queue items detected.")
+
+
+def render_sql_view_plan(build_plan_df, report_row):
+    sql_rows = pd.DataFrame()
+    if build_plan_df is not None and not build_plan_df.empty:
+        sql_rows = build_plan_df[
+            build_plan_df['Power BI Layer'].astype(str).str.contains('SQL View', case=False, na=False)
+        ]
+
+    if sql_rows.empty and report_row.get('SQL View Need') == 'Not Needed':
+        st.success("SQL View Need: Not Needed")
+        st.write("This report appears suitable for Power Query and the Power BI visual layer.")
+        return
+
+    st.markdown(
+        f"""
+        <div class="wizard-card">
+          <h3>SQL View Need: {report_row.get('SQL View Need', 'Needs Review')}</h3>
+          <p><strong>Build Path:</strong> {report_row.get('Build Path', 'Needs Review')}</p>
+          <p><strong>Action:</strong> {report_row.get('Power BI Action', 'Review SQL View need.')}</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    if sql_rows.empty:
+        st.info("No explicit SQL View build step was generated. Review joins, HOLD tables, and performance needs.")
+    else:
+        for _, row in sql_rows.iterrows():
+            with st.expander(f"Step {row['Plan Step']}: {row['Power BI Layer']}", expanded=True):
+                st.write(row['What To Build'])
+                st.write(row['Why'])
+                st.warning("Validate row counts and join cardinality against WebFOCUS output.")
+
+
+def render_dax_plan(formula_df, final_df):
+    if formula_df is None or formula_df.empty:
+        st.info("No DAX-specific formulas were detected. This may be mostly Power Query and visual setup.")
+        return
+
+    dax_candidates = formula_df[
+        formula_df['Formula Type'].astype(str).str.contains('Arithmetic|Conditional|Date/Time|Direct/Other', case=False, na=False)
+    ]
+    if dax_candidates.empty:
+        st.info("No clear DAX candidates were detected. Use Power Query for source shaping and mapping logic.")
+        return
+
+    st.write("Review these formulas and decide whether they belong in Power Query custom columns or DAX measures/calculated columns.")
+    show_table_or_info(
+        dax_candidates[[
+            'Field Name',
+            'Formula Type',
+            'Raw WebFOCUS Formula',
+            'Suggested Power BI Expression / Action',
+            'Needs Manual Review',
+        ]],
+        "No DAX candidates found.",
+    )
+
+
+def render_fields_needed(field_df):
+    if field_df is None or field_df.empty:
+        st.info("No field list was detected.")
+        return
+
+    cols = [
+        col for col in [
+            'Source Table',
+            'Fields Used',
+            'Field Origin',
+            'Field Role',
+            'Is Field Shown In Report',
+            'Formula Used',
+        ]
+        if col in field_df.columns
+    ]
+    show_table_or_info(field_df[cols], "No field list was detected.")
+
+
+def render_filters_calcs(filter_df, formula_df):
+    f1, f2 = st.tabs(["Filters", "Calculations"])
+    with f1:
+        show_table_or_info(filter_df, "No filters or parameters were detected.")
+    with f2:
+        show_table_or_info(formula_df, "No formulas were detected.")
+
+
+def render_validation_checklist(report_row, join_df, final_df):
+    checks = [
+        "Compare row count between WebFOCUS output and Power BI dataset.",
+        "Validate totals for the main measure/value columns.",
+        "Check filters and parameters match the WebFOCUS report.",
+        "Confirm final visual type and grouping fields.",
+    ]
+
+    if report_row.get('SQL View Need') == 'Recommended':
+        checks.insert(0, "Validate SQL view output before connecting Power BI.")
+    if join_df is not None and not join_df.empty:
+        checks.insert(0, "Check join key formatting, nulls, duplicates, and cardinality.")
+    if final_df is not None and not final_df.empty and str(final_df.iloc[0].get('Dataset Shape', '')).startswith('Long'):
+        checks.append("Confirm unpivoted delay/category rows match the original stacked/matrix output.")
+
+    for idx, item in enumerate(checks, start=1):
+        st.checkbox(item, value=False, key=f"validation_{report_row['FEX Name']}_{idx}")
+
+
 if submit:
     st.session_state["analysis_has_run"] = True
     st.session_state.pop("report_explorer_choice", None)
@@ -3314,22 +3627,30 @@ if analysis_result:
             ra_matches = int((display_tables['resource_analyzer']['Match Status'] == 'Matched').sum())
 
         c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Reports analyzed", selected_fex_count)
-        c2.metric("Power BI builds", unique_count)
-        c3.metric("Duplicate / variant reports", dup_group_count)
-        c4.metric("Effort saving", estimate_effort_saving(duplicate_counts_map, selected_fex_count))
+        quick_wins = int((
+            (overview_df['Complexity'] == 'Low')
+            & (overview_df['SQL View Need'] == 'Not Needed')
+            & (overview_df['Status'] == 'Ready')
+        ).sum()) if not overview_df.empty else 0
+        sql_recommended = int((overview_df['SQL View Need'] == 'Recommended').sum()) if not overview_df.empty else 0
+        needs_review = int((overview_df['Status'] == 'Needs Review').sum()) if not overview_df.empty else 0
 
-        c5, c6, c7, c8 = st.columns(4)
-        c5.metric("Parsed files", parsed_files)
-        c6.metric("Source files/tables", total_tables)
-        c7.metric("RA matches", ra_matches if ra_uploaded else "Optional")
-        c8.metric("Unparsed", unparsed_count)
+        c1.metric("Reports Uploaded", selected_fex_count)
+        c2.metric("Unique Build Plans", unique_count)
+        c3.metric("Similar / Duplicate Reports", dup_group_count)
+        c4.metric("Quick Wins", quick_wins)
+
+        c5, c6, c7 = st.columns(3)
+        c5.metric("SQL View Recommended", sql_recommended)
+        c6.metric("Need Manual Review", needs_review)
+        c7.metric("Source files/tables", total_tables)
 
         st.markdown('<div class="section-label">AI Usage Summary</div>', unsafe_allow_html=True)
         render_ai_usage_summary(overview_df, ai_mode)
 
         show_download_button(output_stream, fn, "download_top")
 
+        render_build_queue_tabs(overview_df)
         render_report_cards(overview_df)
 
         st.markdown('<div class="section-label">Report Explorer</div>', unsafe_allow_html=True)
@@ -3381,13 +3702,15 @@ if analysis_result:
                 )
 
                 report_tabs = st.tabs([
-                    "Overview",
-                    "Walkthrough",
-                    "Power Query",
-                    "Mapping Tables",
-                    "Visuals",
-                    "Review",
-                    "Raw Data",
+                    "What to Build",
+                    "SQL View Plan",
+                    "Power Query Plan",
+                    "DAX Plan",
+                    "Visual Plan",
+                    "Fields Needed",
+                    "Filters & Calculations",
+                    "Validation",
+                    "Technical Evidence",
                 ])
 
                 with report_tabs[0]:
@@ -3396,21 +3719,33 @@ if analysis_result:
                     render_pipeline(lineage_df, final_df)
 
                 with report_tabs[1]:
-                    render_walkthrough(lineage_df)
+                    render_sql_view_plan(build_plan_df, report_row)
 
                 with report_tabs[2]:
                     render_power_query_checklist(build_plan_df)
 
                 with report_tabs[3]:
-                    render_mapping_cards(mapping_df)
+                    render_dax_plan(formula_df, final_df)
 
                 with report_tabs[4]:
                     render_visual_plan(final_df)
 
                 with report_tabs[5]:
-                    render_manual_review(build_plan_df, join_df, filter_df, formula_df)
+                    render_fields_needed(field_df)
 
                 with report_tabs[6]:
+                    render_filters_calcs(filter_df, formula_df)
+
+                with report_tabs[7]:
+                    render_manual_review(build_plan_df, join_df, filter_df, formula_df)
+                    st.subheader("Validation Checklist")
+                    render_validation_checklist(report_row, join_df, final_df)
+
+                with report_tabs[8]:
+                    st.subheader("Walkthrough / HOLD Lineage")
+                    render_walkthrough(lineage_df)
+                    st.subheader("Mapping Tables")
+                    render_mapping_cards(mapping_df)
                     raw_tabs = st.tabs(["Summary", "Sources", "Fields", "Formulas", "Filters", "JOIN/MATCH", "Lineage", "Build Plan", "Duplicates"])
                     with raw_tabs[0]:
                         st.dataframe(selected_overview.T.rename(columns={selected_overview.index[0]: "Value"}), use_container_width=True)
