@@ -3710,7 +3710,10 @@ def render_drilldown_output_inspector(report_row, final_df, drilldown_df, lineag
         df = drilldown_df.copy()
         df['WebFOCUS drilldown'] = df['raw_drilldown']
         df['Target report'] = df['target_report'].replace('', 'Review target')
-        df['Parameter'] = df['parameter'].replace('', df['fields'])
+        df['Parameter'] = df.apply(
+            lambda row: row['parameter'] if str(row.get('parameter', '')).strip() else row.get('fields', ''),
+            axis=1,
+        )
         df['Power BI replacement'] = df['power_bi_replacement']
         show_table_or_info(df[['WebFOCUS drilldown', 'Target report', 'Parameter', 'Power BI replacement']], "No drilldown detected.")
 
