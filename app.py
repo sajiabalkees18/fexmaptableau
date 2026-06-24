@@ -714,6 +714,8 @@ def extract_filter_parameter_mapping(text, defined_names):
 
         if not expr or expr.upper().startswith(('TOTAL ', 'RECORDLIMIT ')):
             continue
+        if filter_type == 'IF' and re.search(r'\bTHEN\b|\bELSE\b', expr, re.IGNORECASE):
+            continue
 
         rows.append({
             'type': filter_type,
@@ -3174,7 +3176,7 @@ def recommend_formula_layer(formula_type):
     if 'Date/Time' in text or 'Concatenation/String' in text or 'Conditional IF' in text:
         return 'SQL View or Power Query calculated column'
     if 'Arithmetic' in text:
-        return 'Power Query column or DAX measure depending on aggregation'
+        return 'SQL View / Power Query calculated column'
     if 'Parameter-based' in text:
         return 'Power BI slicer/parameter plus SQL/Power Query filter'
     return 'Review; likely SQL View or Power Query'
@@ -3188,7 +3190,21 @@ def render_start_here(report_row, source_df, lineage_df, join_df, final_df):
     join_count = len(join_df) if join_df is not None else 0
     final_output = final_df.iloc[0]['Recommended Final Dataset'] if final_df is not None and not final_df.empty else 'final report-ready dataset/table'
     sql_need = report_row.get('SQL View Need', 'Needs Review')
-    approach = 'Create a SQL view first, then connect Power BI to the view for final shaping and reporting.' if sql_need == 'Recommended' else 'Use Power Query for shaping, then build the Power BI report visual.'
+    if sql_need == 'Recommended':
+        approach = (
+            "1. Create SQL view for WebFOCUS data preparation. "
+            "2. Connect Power BI to the SQL view. "
+            "3. Use Power Query only for cleanup. "
+            "4. Build the matrix/table visual. "
+            "5. Validate row counts and totals."
+        )
+    else:
+        approach = (
+            "1. Load the source data in Power Query. "
+            "2. Recreate filters, joins, and row-level calculations. "
+            "3. Build the table/matrix/chart visual. "
+            "4. Validate row counts and totals."
+        )
 
     why_parts = []
     if len(sources) >= 3:
@@ -3206,7 +3222,7 @@ def render_start_here(report_row, source_df, lineage_df, join_df, final_df):
           <p><strong>What this report does:</strong> This report reads {source_text}, applies WebFOCUS preparation logic, and produces {final_output}.</p>
           <p><strong>Main sources:</strong> {source_text}</p>
           <p><strong>Final output:</strong> {final_output}</p>
-          <p><strong>Recommended Power BI approach:</strong> {approach}</p>
+          <p><strong>Recommended build path:</strong> {approach}</p>
           <p><strong>Why:</strong> This recommendation is rule-based because the report has {why}.</p>
           {badge(f"SQL View: {sql_need}", "high" if sql_need == "Recommended" else "medium" if sql_need == "Optional" else "low")}
           {badge(f"Type: {report_row.get('Type', 'Report')}")}
@@ -3221,22 +3237,38 @@ def render_start_here(report_row, source_df, lineage_df, join_df, final_df):
             f"Duplicate/variant note: this report is marked as {duplicate_type}. "
             "Consider building one reusable Power BI report and using slicers/parameters instead of rebuilding separately."
         )
-    metric_cols = st.columns(6)
-    metric_cols[0].metric("Sources", len(source_df) if source_df is not None else 0)
-    metric_cols[1].metric("HOLD steps", hold_count)
-    metric_cols[2].metric("Joins/Matches", join_count)
-    metric_cols[3].metric("Filters", int(report_row.get('Filter Count', 0) or 0))
-    metric_cols[4].metric("Formulas", int(report_row.get('Formula Count', 0) or 0))
-    metric_cols[5].metric("Drilldowns", int(report_row.get('Drilldown Count', 0) or 0))
 
 
 def render_source_output_flow(report_row, source_df, lineage_df, join_df, final_df):
     sources = source_df['Source Name'].dropna().astype(str).tolist() if not source_df.empty else []
     final_name = final_df.iloc[0]['Recommended Final Dataset'] if final_df is not None and not final_df.empty else 'Final report dataset'
-    output = final_df.iloc[0]['Suggested Power BI Visual / Output'] if final_df is not None and not final_df.empty else report_row.get('Output Format', 'Power BI table / matrix report')
     hold_outputs = []
     if lineage_df is not None and not lineage_df.empty and 'Output Table' in lineage_df:
         hold_outputs = [x for x in lineage_df['Output Table'].dropna().astype(str).tolist() if x]
+
+    st.markdown("**Step 1 - Source tables**")
+    st.write(f"The report starts from {', '.join(sources[:8]) if sources else 'the detected WebFOCUS source tables/files'}.")
+
+    st.markdown("**Step 2 - WebFOCUS temporary datasets**")
+    if hold_outputs:
+        st.write(f"The report creates HOLD datasets such as {', '.join(hold_outputs[:10])}.")
+    else:
+        st.write("No named HOLD/intermediate datasets were detected.")
+
+    st.markdown("**Step 3 - Join / Match logic**")
+    if join_df is not None and not join_df.empty:
+        st.write("The report combines prepared datasets using JOIN and/or MATCH FILE logic.")
+    else:
+        st.write("No JOIN/MATCH logic was detected.")
+
+    st.markdown("**Step 4 - Final dataset**")
+    st.write(f"The prepared output becomes `{final_name}`.")
+
+    st.markdown("**Step 5 - Power BI direction**")
+    if report_row.get('SQL View Need') == 'Recommended':
+        st.write(f"Create `{sql_view_name(report_row)}` as a SQL view, then connect Power BI to it.")
+    else:
+        st.write("Use Power Query to recreate the source shaping and then build the Power BI visual.")
 
     lines = []
     lines.extend(sources or ['Source files / tables'])
@@ -3250,20 +3282,9 @@ def render_source_output_flow(report_row, source_df, lineage_df, join_df, final_
         lines.append('JOIN / MATCH logic')
     lines.append('   ↓')
     lines.append(final_name)
-    lines.append('   ↓')
-    lines.append(output)
 
-    st.code('\n'.join(lines), language='text')
-
-    steps = [
-        ('Step 1 - Start with source tables', 'The report reads the source files/tables listed above.'),
-        ('Step 2 - Create intermediate HOLD files', 'WebFOCUS may store prepared temporary datasets for later steps.'),
-        ('Step 3 - Join or match prepared datasets', 'JOIN/MATCH logic combines the prepared data into the report dataset.'),
-        ('Step 4 - Output the report', 'Power BI should use the final dataset to build the report page or visual.'),
-    ]
-    for title, text in steps:
-        st.markdown(f"**{title}**")
-        st.write(text)
+    with st.expander("View raw technical flow"):
+        st.code('\n'.join(lines), language='text')
 
 
 def render_source_files_tables(source_df, report_row):
@@ -3273,7 +3294,7 @@ def render_source_files_tables(source_df, report_row):
 
     df = source_df.copy()
     df['Source'] = df['Source Name']
-    df['How detected'] = df['FILEDEF / Raw Source Reference'].apply(lambda x: 'FILEDEF' if str(x).strip() else 'TABLE FILE / DEFINE FILE')
+    df['How detected'] = df['FILEDEF / Raw Source Reference'].apply(lambda x: 'FILEDEF' if str(x).strip() else 'Detected from TABLE FILE / DEFINE FILE')
     df['Type'] = df['Detected Source Type']
     df['Role in Report'] = df['Notes'].replace({'Original report source': 'Source table/file'})
     df['Power BI Action'] = df['Source Name'].apply(lambda x: source_role_text(x, report_row.get('SQL View Need')))
@@ -3295,12 +3316,12 @@ def render_hold_lineage_inspector(lineage_df, report_row):
         hold_df = df.copy()
 
     hold_df['Order'] = hold_df['Step #']
-    hold_df['WebFOCUS HOLD'] = hold_df['Output Table'].replace('', 'Final output step')
-    hold_df['Meaning'] = hold_df['What Happens In This Step']
-    hold_df['Power BI Equivalent'] = hold_df['Output Role'].apply(
+    hold_df['Temporary Dataset'] = hold_df['Output Table'].replace('', 'Final output step')
+    hold_df['What happens here'] = hold_df['What Happens In This Step']
+    hold_df['Migration equivalent'] = hold_df['Output Role'].apply(
         lambda role: 'SQL CTE inside SQL view' if report_row.get('SQL View Need') == 'Recommended' else 'Power Query staging query'
     )
-    show_table_or_info(hold_df[['Order', 'WebFOCUS HOLD', 'Meaning', 'Power BI Equivalent']], "No HOLD lineage was detected.")
+    show_table_or_info(hold_df[['Order', 'Temporary Dataset', 'What happens here', 'Migration equivalent']], "No HOLD lineage was detected.")
 
 
 def render_joins_matches_inspector(join_df, report_row):
@@ -3308,13 +3329,17 @@ def render_joins_matches_inspector(join_df, report_row):
         st.success("No JOIN/MATCH statements were detected.")
         return
 
+    st.write("JOIN rows can duplicate data if keys are not unique. MATCH FILE rows are higher risk because WebFOCUS MATCH behavior may not equal a normal SQL join.")
     st.write(f"This report has {len(join_df)} JOIN/MATCH operation(s). Because joins can duplicate rows, validate row counts after each join.")
     df = join_df.copy()
     df['Risk'] = df['Mapping Type'].apply(lambda x: 'High' if str(x).upper() == 'MATCH FILE' else 'Medium')
     df['Join / Match'] = df['Mapping Type']
     df['Left Side'] = df['From Table'].astype(str) + '[' + df['From Key'].astype(str) + ']'
     df['Right Side'] = df['To Table'].astype(str) + '[' + df['To Key'].astype(str) + ']'
-    df['Recommended Power BI/SQL Action'] = df['Suggested Power BI Action']
+    if report_row.get('SQL View Need') == 'Recommended':
+        df['Recommended Power BI/SQL Action'] = 'Implement inside SQL view first. Use Power BI relationship only if the joined table remains separate.'
+    else:
+        df['Recommended Power BI/SQL Action'] = df['Suggested Power BI Action']
     df['Review'] = df['Review Reason']
     show_table_or_info(df[['Risk', 'Join / Match', 'Left Side', 'Right Side', 'Recommended Power BI/SQL Action', 'Review']], "No JOIN/MATCH statements were detected.")
 
@@ -3343,7 +3368,7 @@ def render_calculations_mappings_inspector(formula_df, mapping_df):
                 'Date parsing': int(df['Formula Type'].astype(str).str.contains('Date/Time', case=False, na=False).sum()),
                 'String / concatenation': int(df['Formula Type'].astype(str).str.contains('Concatenation/String', case=False, na=False).sum()),
                 'Conditional IF logic': int(df['Formula Type'].astype(str).str.contains('Conditional IF', case=False, na=False).sum()),
-                'Numeric measures': int(df['Formula Type'].astype(str).str.contains('Arithmetic', case=False, na=False).sum()),
+                'Numeric / arithmetic calculations': int(df['Formula Type'].astype(str).str.contains('Arithmetic', case=False, na=False).sum()),
                 'Mappings / DECODE': int(df['Formula Type'].astype(str).str.contains('Decode/Mapping', case=False, na=False).sum()),
                 'Unknown / review': int(df['Formula Type'].astype(str).str.contains('Direct/Other', case=False, na=False).sum()),
             }
@@ -3359,7 +3384,7 @@ def render_calculations_mappings_inspector(formula_df, mapping_df):
                 ('Date parsing', 'Date/Time'),
                 ('String / concatenation', 'Concatenation/String'),
                 ('Conditional IF logic', 'Conditional IF'),
-                ('Numeric measures', 'Arithmetic'),
+                ('Numeric / arithmetic calculations', 'Arithmetic'),
                 ('Mappings / DECODE', 'Decode/Mapping'),
                 ('Unknown / review', 'Direct/Other'),
             ]:
@@ -3581,6 +3606,18 @@ def render_sql_view_recommendation_inspector(report_row, source_df, lineage_df, 
     st.code(build_sql_cte_outline(source_df, lineage_df, join_df, report_row), language='text')
 
     st.subheader("Rule-based SQL View Draft")
+    st.markdown(
+        """
+        <div class="wizard-card">
+          <h3>SQL Draft Status</h3>
+          <p><strong>Generated by:</strong> Rule-based parser</p>
+          <p><strong>Ready to run:</strong> No — review required</p>
+          <p><strong>Use as:</strong> Starting blueprint</p>
+          <p><strong>Must review:</strong> schema names, SELECT fields, JOIN types, MATCH FILE behavior, filters, and row counts</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
     st.caption(
         "This SQL is generated from parsed WebFOCUS structure. It is intended as a starting point. "
         "A developer must verify schemas, data types, formulas, MATCH FILE behavior, joins, and row counts before production use."
@@ -3595,7 +3632,7 @@ def render_sql_view_recommendation_inspector(report_row, source_df, lineage_df, 
         key=f"download_sql_{report_row.get('FEX Name', 'report')}_{report_row.get('File Path', '')}",
     )
 
-    with st.expander("Show TODOs / review warnings only"):
+    with st.expander("Show SQL review warnings only"):
         for todo in build_sql_review_todos(source_df, lineage_df, join_df, filter_df, formula_df):
             st.write(f"- {todo}")
 
@@ -3644,10 +3681,25 @@ def render_power_bi_approach_inspector(report_row, build_plan_df):
             show_table_or_info(build_plan_df, "No build steps found.")
 
 
-def render_drilldown_output_inspector(report_row, final_df, drilldown_df):
+def render_drilldown_output_inspector(report_row, final_df, drilldown_df, lineage_df=None):
     st.write("This section describes the final output detected from the WebFOCUS report.")
+    final_dataset = final_df.iloc[0]['Recommended Final Dataset'] if final_df is not None and not final_df.empty else report_row.get('Recommended Final Dataset', 'Review final dataset')
+    output_recommendation = 'Matrix visual / table visual'
+    if str(report_row.get('Output Format', '')).upper().find('GRAPH') >= 0:
+        output_recommendation = 'Chart visual'
+
+    st.markdown(f"**Final Dataset Detected:** `{final_dataset}`")
+    st.markdown(f"**Power BI Output Recommendation:** {output_recommendation}")
+    hold_outputs = []
+    if lineage_df is not None and not lineage_df.empty and 'Output Table' in lineage_df.columns:
+        hold_outputs = [x for x in lineage_df['Output Table'].dropna().astype(str).tolist() if x]
+    if hold_outputs:
+        st.markdown("**Intermediate HOLD outputs:**")
+        st.write(', '.join(dict.fromkeys(hold_outputs[:20])))
+
     if final_df is not None and not final_df.empty:
-        render_visual_plan(final_df)
+        with st.expander("View final dataset details"):
+            render_visual_plan(final_df)
     else:
         st.info(report_row.get('Output Format', 'No final output format was detected.'))
 
@@ -3667,12 +3719,14 @@ def render_power_query_inspector(report_row):
     sql_needed = report_row.get('SQL View Need') == 'Recommended'
     if sql_needed:
         st.write("Power Query should be light cleanup only.")
+        st.info(f"Because SQL View is recommended, Power Query should not rebuild the full WebFOCUS logic. Use Power Query only after `{sql_view_name(report_row)}` is created and validated.")
         steps = [
             f"Connect to {sql_view_name(report_row)}",
+            "Confirm preview loads",
             "Set data types",
-            "Rename columns",
-            "Remove unused columns",
-            "Create final report table",
+            "Rename business-facing columns",
+            "Remove technical/helper columns",
+            "Keep final report fields",
             "Load to model",
         ]
     else:
@@ -3693,7 +3747,17 @@ def render_power_query_inspector(report_row):
 def render_data_model_inspector(report_row, source_df, mapping_df):
     if report_row.get('SQL View Need') == 'Recommended' and (mapping_df is None or mapping_df.empty):
         st.write("Recommended data model: Simple flat model from SQL view.")
-        st.info("No complex data model required. Use the SQL view output as the main report table.")
+        st.info(
+            f"Use this model: main table `{sql_view_name(report_row)}`. "
+            "Recommended for first build: start with one flat table from the SQL view. "
+            "Add lookup tables only after validation."
+        )
+        optional_rows = [
+            {'Table': sql_view_name(report_row), 'Role': 'Main report table'},
+            {'Table': 'Date', 'Role': 'Optional date dimension if date filtering is needed'},
+            {'Table': 'Product / Customer lookup', 'Role': 'Optional slicer/lookup tables if users need reusable dimensions'},
+        ]
+        st.dataframe(pd.DataFrame(optional_rows), use_container_width=True, hide_index=True)
         return
 
     st.write("Recommended data model: Fact/report table plus lookup tables where useful.")
@@ -3720,15 +3784,13 @@ def render_dax_inspector(report_row, field_df, formula_df):
     st.info("Do not move all WebFOCUS DEFINE formulas into DAX. Most row-level formulas should be handled in SQL View or Power Query.")
     candidates = []
     if field_df is not None and not field_df.empty:
-        value_words = r'DOLLAR|AMT|AMOUNT|QTY|QUANTITY|POUND|HOUR|HRS|TOTAL|SALES|COST|PRICE|COUNT'
+        value_words = r'ORDER_VALUE|DOLLARS?_ORDERED|DOLLARS?_INVOICED|POUNDS?_ORDERED|POUNDS?_INVOICED|QTY|QUANTITY|RUN_HRS|DELAY_HRS|AMOUNT|COST|SALES|PRICE|COUNT|TOTAL'
+        helper_words = r'DATE|DAY|OFFSET|RANK|SEQ|SEQUENCE|KEY|CODE|STATUS|FLAG|YEAR|MONTH|WEEK'
         field_col = 'Fields Used'
         if field_col in field_df.columns:
             for field in field_df[field_col].dropna().astype(str).unique():
-                if re.search(value_words, field, re.IGNORECASE):
+                if re.search(value_words, field, re.IGNORECASE) and not re.search(helper_words, field, re.IGNORECASE):
                     candidates.append(field)
-    if not candidates and formula_df is not None and not formula_df.empty:
-        for field in formula_df['Field Name'].dropna().astype(str).head(5):
-            candidates.append(field)
 
     if not candidates:
         st.info("No obvious DAX measures detected. Add DAX only for totals, KPIs, or interactive aggregations.")
@@ -3753,8 +3815,8 @@ def render_visuals_inspector(report_row, final_df, field_df):
     else:
         visual_type = 'Table visual'
 
-    st.markdown(f"**Recommended Power BI page:** {Path(str(report_row.get('FEX Name', 'report'))).stem.replace('_', ' ').title()}")
-    st.markdown(f"**Visual type:** {visual_type}")
+    st.markdown(f"**Recommended Power BI Page:** {Path(str(report_row.get('FEX Name', 'report'))).stem.replace('_', ' ').title()}")
+    st.markdown(f"**Visual 1:** {visual_type}")
     rows = []
     values = []
     if field_df is not None and not field_df.empty:
@@ -3764,9 +3826,12 @@ def render_visuals_inspector(report_row, final_df, field_df):
                 values.append(field)
             else:
                 rows.append(field)
-    st.write(f"Rows / Axis: {', '.join(rows[:8]) or 'Confirm report grouping fields'}")
-    st.write(f"Values: {', '.join(values[:8]) or 'Confirm numeric measure fields'}")
-    st.write("Filters/Slicers: Date, customer/product/order fields, and any WebFOCUS parameters detected.")
+    st.write("**Place these fields:**")
+    st.write(f"Rows: {', '.join(rows[:8]) or 'Confirm report grouping fields'}")
+    st.write("Columns: ACROSS/RANK field if the WebFOCUS report used ACROSS logic")
+    st.write(f"Values: {', '.join(values[:8]) or 'Confirm numeric totals from SUM fields'}")
+    st.write("Slicers: Date fields, customer fields, product fields, order/status fields, and WebFOCUS parameters.")
+    st.warning("Review: confirm which numeric fields should be summed before creating final DAX.")
 
 
 def render_detailed_report_summary(report_row, source_df, lineage_df, join_df, filter_df, formula_df):
@@ -4295,7 +4360,7 @@ if analysis_result:
                     render_calculations_mappings_inspector(formula_df, mapping_df)
 
                 with report_tabs[7]:
-                    render_drilldown_output_inspector(report_row, final_df, drilldown_df)
+                    render_drilldown_output_inspector(report_row, final_df, drilldown_df, lineage_df)
 
                 with report_tabs[8]:
                     render_sql_view_recommendation_inspector(report_row, source_df, lineage_df, join_df, filter_df, formula_df)
@@ -4313,8 +4378,6 @@ if analysis_result:
                     render_visuals_inspector(report_row, final_df, field_df)
 
                 with report_tabs[13]:
-                    render_manual_review(build_plan_df, join_df, filter_df, formula_df)
-                    st.subheader("Validation Checklist")
                     render_validation_checklist(report_row, join_df, final_df, drilldown_df)
 
                 with report_tabs[14]:
