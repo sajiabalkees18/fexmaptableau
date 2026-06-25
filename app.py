@@ -4166,61 +4166,26 @@ def render_filters_calcs(filter_df, formula_df):
 
 
 def render_validation_checklist(report_row, join_df, final_df, drilldown_df=None):
-    rows = [
-        {
-            'Validation Check': 'Compare final row count',
-            'Priority': 'High',
-            'Why': 'Confirms Power BI output has the same grain as WebFOCUS.',
-        },
-        {
-            'Validation Check': 'Validate main totals',
-            'Priority': 'High',
-            'Why': 'Confirms business numbers match before publishing.',
-        },
-        {
-            'Validation Check': 'Check filters/parameters',
-            'Priority': 'Medium',
-            'Why': 'Confirms slicers or fixed filters match WebFOCUS behavior.',
-        },
-        {
-            'Validation Check': 'Confirm visual grouping',
-            'Priority': 'Medium',
-            'Why': 'Confirms rows, columns, and values match the original report layout.',
-        },
+    checks = [
+        "Compare final row count between WebFOCUS output and Power BI dataset.",
+        "Validate totals for the main measure/value columns.",
+        "Check filters and parameters match the WebFOCUS report.",
+        "Confirm final visual type and grouping fields.",
     ]
 
     if report_row.get('SQL View Need') == 'Recommended':
-        rows.insert(0, {
-            'Validation Check': 'Validate SQL view output',
-            'Priority': 'High',
-            'Why': 'Power BI depends on this view for prepared WebFOCUS logic.',
-        })
+        checks.insert(0, "Validate SQL view output before connecting Power BI.")
     if join_df is not None and not join_df.empty:
-        rows.insert(0, {
-            'Validation Check': 'Check join key duplicates/nulls',
-            'Priority': 'High',
-            'Why': 'Prevents row multiplication after JOIN/MATCH logic.',
-        })
+        checks.insert(0, "Check join key formatting, nulls, duplicates, and cardinality.")
     if join_df is not None and not join_df.empty and (join_df['Mapping Type'].astype(str) == 'MATCH FILE').any():
-        rows.insert(0, {
-            'Validation Check': 'Validate MATCH FILE output',
-            'Priority': 'High',
-            'Why': 'MATCH FILE is high-risk WebFOCUS behavior and may not equal a normal SQL join.',
-        })
+        checks.append("MATCH FILE output validated against WebFOCUS row counts and business totals.")
     if final_df is not None and not final_df.empty and str(final_df.iloc[0].get('Dataset Shape', '')).startswith('Long'):
-        rows.append({
-            'Validation Check': 'Confirm unpivoted categories',
-            'Priority': 'Medium',
-            'Why': 'Checks matrix/stacked output shape after transformation.',
-        })
+        checks.append("Confirm unpivoted delay/category rows match the original stacked/matrix output.")
     if drilldown_df is not None and not drilldown_df.empty:
-        rows.append({
-            'Validation Check': 'Test drillthrough',
-            'Priority': 'Medium',
-            'Why': 'Replaces WebFOCUS URL navigation with Power BI drillthrough/page navigation.',
-        })
+        checks.append("Drillthrough opens the correct detail page and passes the expected field/parameter.")
 
-    st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+    for idx, item in enumerate(dict.fromkeys(checks), start=1):
+        st.checkbox(item, value=False, key=f"validation_{report_row['FEX Name']}_{idx}")
 
 
 def render_sources_hold_combined(source_df, lineage_df, report_row):
