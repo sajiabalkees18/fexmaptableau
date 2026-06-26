@@ -2829,49 +2829,26 @@ st.markdown(
     }
     .kash-hero {
         border: 1px solid rgba(201, 162, 39, 0.28);
-        background:
-            linear-gradient(135deg, rgba(11, 31, 51, 0.96) 0%, rgba(16, 42, 67, 0.93) 56%, rgba(47, 128, 237, 0.82) 100%);
+        background: linear-gradient(135deg, #0B1F33 0%, #102A43 62%, #1F4E79 100%);
         border-radius: 8px;
-        padding: 34px 38px;
+        padding: 30px 34px;
         margin-bottom: 20px;
         box-shadow: 0 18px 44px rgba(15, 23, 42, 0.16);
     }
-    .hero-eyebrow {
-        color: var(--kash-gold);
-        font-size: 0.8rem;
-        font-weight: 900;
-        text-transform: uppercase;
-        letter-spacing: 0.08em;
-        margin-bottom: 8px;
-    }
     .kash-title {
-        font-size: 2.55rem;
-        font-weight: 800;
-        color: #FFFFFF;
+        font-size: 2.8rem;
+        font-weight: 900;
+        color: var(--kash-gold);
         margin: 0;
         letter-spacing: 0;
     }
     .kash-subtitle {
-        font-size: 1.05rem;
-        color: #D9E2EC;
+        font-size: 1.15rem;
+        font-weight: 700;
+        color: #F8FAFC;
         margin-top: 8px;
         max-width: 980px;
         line-height: 1.55;
-    }
-    .hero-ribbon {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 8px;
-        margin-top: 18px;
-    }
-    .hero-ribbon span {
-        border: 1px solid rgba(255, 255, 255, 0.24);
-        background: rgba(255, 255, 255, 0.08);
-        border-radius: 999px;
-        color: #F8FAFC;
-        font-size: 0.8rem;
-        font-weight: 800;
-        padding: 7px 11px;
     }
     .section-label {
         color: var(--kash-navy);
@@ -3019,47 +2996,11 @@ st.markdown(
         padding: 16px;
         box-shadow: 0 8px 20px rgba(15, 23, 42, 0.045);
     }
-    .timeline-grid {
-        display: grid;
-        grid-template-columns: repeat(5, minmax(150px, 1fr));
-        gap: 12px;
-        margin: 12px 0 20px 0;
-    }
-    .timeline-card {
-        background: #FFFFFF;
-        border: 1px solid var(--kash-border);
-        border-top: 4px solid var(--kash-gold);
-        border-radius: 8px;
-        padding: 14px 15px;
-        min-height: 132px;
-        box-shadow: 0 8px 20px rgba(15, 23, 42, 0.045);
-    }
-    .timeline-step {
-        color: var(--kash-muted);
-        font-size: 0.74rem;
-        font-weight: 900;
-        text-transform: uppercase;
-        letter-spacing: 0.06em;
-        margin-bottom: 8px;
-    }
-    .timeline-card h4 {
-        color: var(--kash-navy);
-        font-size: 0.98rem;
-        margin: 0 0 6px 0;
-    }
-    .timeline-card p {
-        color: #475569;
-        font-size: 0.86rem;
-        line-height: 1.38;
-        margin: 0;
-    }
-    .tab-intro {
-        color: var(--kash-muted);
-        margin: -4px 0 14px 0;
-    }
     div[data-testid="stTabs"] button {
-        color: var(--kash-muted);
-        font-weight: 700;
+        color: var(--kash-deep);
+        font-weight: 900;
+        padding-left: 18px;
+        padding-right: 18px;
     }
     div[data-testid="stTabs"] button[aria-selected="true"] {
         color: var(--kash-navy);
@@ -3079,15 +3020,7 @@ st.markdown(
         border-color: var(--kash-navy);
         color: white;
     }
-    @media (max-width: 1100px) {
-        .timeline-grid {
-            grid-template-columns: repeat(2, minmax(180px, 1fr));
-        }
-    }
     @media (max-width: 700px) {
-        .timeline-grid {
-            grid-template-columns: 1fr;
-        }
         .kash-title {
             font-size: 2rem;
         }
@@ -3103,19 +3036,8 @@ st.markdown(
 st.markdown(
     """
     <div class="kash-hero">
-      <div class="hero-eyebrow">KashMap Migration Workspace</div>
-      <div class="kash-title">WebFOCUS to Power BI, mapped step by step</div>
-      <div class="kash-subtitle">
-        Analyze WebFOCUS reports, identify reusable logic, and generate a clean Power BI build path
-        across SQL View, Power Query, DAX, visuals, and validation.
-      </div>
-      <div class="hero-ribbon">
-        <span>SQL View Readiness</span>
-        <span>HOLD Lineage</span>
-        <span>Power Query Plan</span>
-        <span>DAX Candidates</span>
-        <span>Validation Checklist</span>
-      </div>
+      <div class="kash-title">KashMap</div>
+      <div class="kash-subtitle">WebFOCUS to Power BI Migration Helper</div>
     </div>
     """,
     unsafe_allow_html=True,
@@ -3137,15 +3059,6 @@ st.markdown('<div class="section-label">Upload Files</div>', unsafe_allow_html=T
 upload_col, ra_col = st.columns([1.2, 1])
 
 with upload_col:
-    st.markdown(
-        """
-        <div class="workspace-card">
-          <div class="report-title">Upload Reports</div>
-          <div class="report-meta">Add individual FEX files or a ZIP package. KashMap will parse source tables, HOLD lineage, joins, filters, calculations, and output shape.</div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
     mode = st.radio("FEX input type", ["Multiple FEX Files", "ZIP File"], horizontal=True)
 
     if mode == "Multiple FEX Files":
@@ -3160,15 +3073,6 @@ with upload_col:
         uploaded_fex_files = []
 
 with ra_col:
-    st.markdown(
-        """
-        <div class="workspace-card">
-          <div class="report-title">Analysis Settings</div>
-          <div class="report-meta">Optionally match Resource Analyzer output, name the workbook, and choose how much AI assistance to allow.</div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
     resource_analyzer_file = st.file_uploader(
         "Optional: Upload Resource Analyzer file",
         type=["xlsx", "xls", "csv"],
@@ -3357,160 +3261,6 @@ def render_minimal_ai_note(ai_mode):
     )
 
 
-def _safe_int(value):
-    try:
-        if pd.isna(value):
-            return 0
-        return int(value)
-    except Exception:
-        return 0
-
-
-def _status_class(value):
-    value = str(value or '').lower()
-    if 'recommended' in value or 'sql' in value:
-        return 'sql'
-    if 'review' in value:
-        return 'review'
-    if 'error' in value or 'unparsed' in value:
-        return 'error'
-    return 'pq'
-
-
-def render_migration_dashboard(overview_df, total_tables, duplicate_counts_map):
-    st.markdown('<div class="section-label">Migration Summary Dashboard</div>', unsafe_allow_html=True)
-    if overview_df is None or overview_df.empty:
-        st.info("No migration summary is available yet.")
-        return
-
-    sql_count = int((overview_df.get('SQL View Need', pd.Series(dtype=str)).astype(str) == 'Recommended').sum())
-    review_count = int(overview_df.get('Status', pd.Series(dtype=str)).astype(str).str.contains('Review', case=False, na=False).sum())
-    total_joins = int(overview_df.get('Join / Match Count', pd.Series(dtype=int)).apply(_safe_int).sum())
-    total_filters = int(overview_df.get('Filter Count', pd.Series(dtype=int)).apply(_safe_int).sum())
-    power_query_count = max(len(overview_df) - sql_count - review_count, 0)
-
-    m1, m2, m3, m4, m5 = st.columns(5)
-    m1.metric("Reports", len(overview_df))
-    m2.metric("Sources", total_tables)
-    m3.metric("Joins", total_joins)
-    m4.metric("Filters", total_filters)
-    m5.metric("Need Review", review_count)
-
-    s1, s2, s3 = st.columns(3)
-    with s1:
-        st.markdown(
-            f"""
-            <div class="workspace-card">
-              <div class="report-title">SQL View Work</div>
-              <div class="report-meta">Reports where HOLD/JOIN/MATCH logic should be stabilized before Power BI.</div>
-              <span class="status-pill pill-sql">{sql_count} recommended</span>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-    with s2:
-        st.markdown(
-            f"""
-            <div class="workspace-card">
-              <div class="report-title">Power Query Work</div>
-              <div class="report-meta">Reports that can usually be shaped directly in Power Query and visuals.</div>
-              <span class="status-pill pill-pq">{power_query_count} direct builds</span>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-    with s3:
-        duplicate_total = sum(_safe_int(v) for v in duplicate_counts_map.values()) if duplicate_counts_map else 0
-        st.markdown(
-            f"""
-            <div class="workspace-card">
-              <div class="report-title">Reuse Opportunity</div>
-              <div class="report-meta">Similar reports can share one build plan, reducing repeated Power BI work.</div>
-              <span class="status-pill pill-ok">{duplicate_total} grouped reports</span>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-
-def render_report_gallery(overview_df, report_options):
-    st.markdown('<div class="section-label">Report Cards</div>', unsafe_allow_html=True)
-    if overview_df is None or overview_df.empty:
-        st.info("No report cards are available.")
-        return
-
-    search_col, filter_col = st.columns([1.3, 1])
-    with search_col:
-        search_text = st.text_input("Search reports", placeholder="Search by report, source, status, or build path", key="report_card_search")
-    with filter_col:
-        filter_choice = st.selectbox(
-            "Quick filter",
-            ["All", "SQL View", "Power Query", "Needs Review", "Unique", "Duplicate"],
-            key="report_card_filter",
-        )
-
-    cards_df = overview_df.copy()
-    sql_series = cards_df['SQL View Need'].astype(str) if 'SQL View Need' in cards_df.columns else pd.Series('', index=cards_df.index)
-    status_series = cards_df['Status'].astype(str) if 'Status' in cards_df.columns else pd.Series('', index=cards_df.index)
-    duplicate_series = cards_df['Duplicate Type'].astype(str) if 'Duplicate Type' in cards_df.columns else pd.Series('', index=cards_df.index)
-    if search_text:
-        haystack = cards_df.astype(str).agg(" ".join, axis=1).str.lower()
-        cards_df = cards_df[haystack.str.contains(search_text.lower(), na=False)]
-        sql_series = sql_series.loc[cards_df.index]
-        status_series = status_series.loc[cards_df.index]
-        duplicate_series = duplicate_series.loc[cards_df.index]
-
-    if filter_choice == "SQL View":
-        cards_df = cards_df[sql_series.str.contains('Recommended', case=False, na=False)]
-    elif filter_choice == "Power Query":
-        cards_df = cards_df[~sql_series.str.contains('Recommended', case=False, na=False)]
-    elif filter_choice == "Needs Review":
-        cards_df = cards_df[status_series.str.contains('Review', case=False, na=False)]
-    elif filter_choice == "Unique":
-        cards_df = cards_df[duplicate_series.str.contains('Unique', case=False, na=False)]
-    elif filter_choice == "Duplicate":
-        cards_df = cards_df[~duplicate_series.str.contains('Unique', case=False, na=False)]
-
-    if cards_df.empty:
-        st.info("No reports match the current search/filter.")
-        return
-
-    option_lookup = {
-        f"{row['FEX Name']} | {row['File Path']} | {row['Duplicate Type']}": idx
-        for idx, row in overview_df.iterrows()
-    }
-
-    st.caption(f"Showing {min(len(cards_df), 12)} of {len(cards_df)} matching reports.")
-    for row_offset in range(0, min(len(cards_df), 12), 3):
-        cols = st.columns(3)
-        for col, (_, row) in zip(cols, cards_df.iloc[row_offset:row_offset + 3].iterrows()):
-            option = f"{row['FEX Name']} | {row['File Path']} | {row['Duplicate Type']}"
-            sql_need = str(row.get('SQL View Need', 'Not Needed') or 'Not Needed')
-            status = str(row.get('Status', 'Ready') or 'Ready')
-            build_path = str(row.get('Build Path', '') or 'Power Query -> Visual')
-            dup_type = str(row.get('Duplicate Type', 'Unique') or 'Unique')
-            with col:
-                st.markdown(
-                    f"""
-                    <div class="workspace-card report-card">
-                      <div class="report-title">{row.get('FEX Name', '')}</div>
-                      <div class="report-meta">
-                        {row.get('Purpose', row.get('Business Purpose', 'Power BI migration report'))}<br>
-                        <strong>Build Path:</strong> {build_path}<br>
-                        <strong>Main Source:</strong> {row.get('Main Source', row.get('Source Tables', ''))}
-                      </div>
-                      <span class="status-pill pill-{_status_class(sql_need)}">{sql_need}</span>
-                      <span class="status-pill pill-{_status_class(status)}">{status}</span>
-                      <span class="status-pill pill-ok">{dup_type}</span>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
-                if st.button("Open Inspector", key=f"open_report_{option_lookup.get(option, row_offset)}", use_container_width=True):
-                    st.session_state["report_explorer_choice"] = option
-                    st.rerun()
-
-
 def estimate_effort_saving(duplicate_counts_map, total_reports):
     if not total_reports:
         return "0%"
@@ -3601,6 +3351,15 @@ def render_start_here(report_row, source_df, lineage_df, join_df, final_df):
     if join_count:
         why_parts.append(f"{join_count} JOIN/MATCH operation(s)")
     why = ', '.join(why_parts) if why_parts else 'the detected logic appears straightforward'
+    duplicate_type = str(report_row.get('Duplicate Type', 'Unique') or 'Unique')
+    duplicate_group = str(report_row.get('Duplicate Group', report_row.get('Duplicate Group ID', '')) or '').strip()
+    duplicate_note = (
+        f"{duplicate_type}. Review this with its duplicate/similar group before rebuilding so Power BI can reuse one build plan where possible."
+        if duplicate_type in {'Exact Duplicate', 'Near Duplicate', 'Same Data Source'}
+        else "Unique. No duplicate build group was detected for this report."
+    )
+    if duplicate_group:
+        duplicate_note += f" Group: {duplicate_group}."
 
     st.markdown(
         f"""
@@ -3609,6 +3368,7 @@ def render_start_here(report_row, source_df, lineage_df, join_df, final_df):
           <p><strong>What this report does:</strong> This report reads {source_text}, applies WebFOCUS preparation logic, and produces {final_output}.</p>
           <p><strong>Main sources:</strong> {source_text}</p>
           <p><strong>Final output:</strong> {final_output}</p>
+          <p><strong>Duplicate check:</strong> {duplicate_note}</p>
           <p><strong>Recommended build path:</strong> {approach}</p>
           <p><strong>Why:</strong> This recommendation is rule-based because the report has {why}.</p>
           {badge(f"SQL View: {sql_need}", "high" if sql_need == "Recommended" else "medium" if sql_need == "Optional" else "low")}
@@ -3618,7 +3378,6 @@ def render_start_here(report_row, source_df, lineage_df, join_df, final_df):
         """,
         unsafe_allow_html=True,
     )
-    duplicate_type = str(report_row.get('Duplicate Type', 'Unique'))
     if duplicate_type in {'Exact Duplicate', 'Near Duplicate', 'Same Data Source'}:
         st.warning(
             f"Duplicate/variant note: this report is marked as {duplicate_type}. "
@@ -4618,61 +4377,6 @@ def render_filters_tab(filter_df):
 
 
 def render_power_bi_build_plan(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df, drilldown_df=None):
-    sql_need = str(report_row.get('SQL View Need', 'Not Needed') or 'Not Needed')
-    build_path = str(report_row.get('Build Path', '') or 'Power Query -> Visual')
-    power_action = str(report_row.get('Power BI Action', '') or 'Build the final Power BI report from the detected source and transformation logic.')
-    first_step = 'SQL View' if sql_need == 'Recommended' else 'Source Connection'
-    first_detail = (
-        'Create a SQL view for HOLD, JOIN, MATCH, and heavy preparation logic before connecting Power BI.'
-        if sql_need == 'Recommended'
-        else 'Connect Power BI to the source table/file and keep shaping work in Power Query.'
-    )
-
-    st.subheader("Power BI Build Plan")
-    st.markdown(
-        f"""
-        <div class="workspace-card">
-          <div class="report-title">Recommended Build Path</div>
-          <div class="report-meta">{build_path}</div>
-          <span class="status-pill pill-sql">SQL View: {sql_need}</span>
-          <span class="status-pill pill-pq">{power_action}</span>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-    st.markdown(
-        f"""
-        <div class="timeline-grid">
-          <div class="timeline-card">
-            <div class="timeline-step">Step 1</div>
-            <h4>{first_step}</h4>
-            <p>{first_detail}</p>
-          </div>
-          <div class="timeline-card">
-            <div class="timeline-step">Step 2</div>
-            <h4>Power BI Connection</h4>
-            <p>Connect to the approved dataset or SQL view and confirm row counts before modeling.</p>
-          </div>
-          <div class="timeline-card">
-            <div class="timeline-step">Step 3</div>
-            <h4>Power Query Cleanup</h4>
-            <p>Apply light shaping, rename fields, enforce types, and preserve the final output grain.</p>
-          </div>
-          <div class="timeline-card">
-            <div class="timeline-step">Step 4</div>
-            <h4>Visual Build</h4>
-            <p>Recreate tables, matrices, summaries, drillthrough behavior, and visible output fields.</p>
-          </div>
-          <div class="timeline-card">
-            <div class="timeline-step">Step 5</div>
-            <h4>Validation</h4>
-            <p>Compare rows, totals, filters, joins, and final layout against the original WebFOCUS output.</p>
-          </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
     sql_tab, pq_tab, model_tab, dax_tab, visual_tab = st.tabs([
         "SQL View",
         "Power Query",
@@ -4698,10 +4402,6 @@ def render_power_bi_build_plan(report_row, source_df, lineage_df, join_df, filte
 
     with st.expander("Show rule-based build plan evidence"):
         st.info("The full evidence workbook is available from the Download Full Excel Report button.")
-
-    st.subheader("Validation Checklist")
-    st.markdown('<div class="tab-intro">Use this as the final handoff checklist before marking the Power BI rebuild complete.</div>', unsafe_allow_html=True)
-    render_validation_checklist(report_row, join_df, final_df, drilldown_df)
 
 
 def render_output_drilldowns_combined(report_row, final_df, drilldown_df, lineage_df):
@@ -4828,7 +4528,6 @@ if analysis_result:
         overview_df = display_tables['overview']
 
         show_download_button(output_stream, fn, "download_top")
-        render_migration_dashboard(overview_df, total_tables, duplicate_counts_map)
 
         st.markdown('<div class="section-label">Choose a WebFOCUS report to inspect</div>', unsafe_allow_html=True)
         if overview_df.empty:
@@ -4838,7 +4537,6 @@ if analysis_result:
                 f"{row['FEX Name']} | {row['File Path']} | {row['Duplicate Type']}"
                 for _, row in overview_df.sort_values(['FEX Name', 'File Path']).iterrows()
             ]
-            render_report_gallery(overview_df, report_options)
             selected_option = st.selectbox(
                 "Choose a report to inspect",
                 report_options,
@@ -4865,20 +4563,7 @@ if analysis_result:
                 duplicate_df = filter_report_df(display_tables['duplicates'], selected_name, selected_path)
                 drilldown_df = filter_report_df(display_tables['drilldowns'], selected_name, selected_path)
 
-                complexity_text, complexity_css = complexity_label(report_complexity_score(report_row))
-                st.markdown(
-                    f"""
-                    <div class="report-header">
-                      <h2>Report Inspector: {selected_name}</h2>
-                      <p>{report_row.get('Purpose', report_row.get('Business Purpose', 'Guided migration plan for this WebFOCUS report.'))}</p>
-                      {badge('Complexity: ' + complexity_text, complexity_css)}
-                      {badge('SQL View: ' + str(report_row.get('SQL View Need', 'Not Needed')), 'sql' if str(report_row.get('SQL View Need', '')) == 'Recommended' else 'pq')}
-                      {badge('Status: ' + str(report_row.get('Status', 'Ready')), 'review' if 'Review' in str(report_row.get('Status', '')) else 'low')}
-                      {badge('Duplicate: ' + str(report_row.get('Duplicate Type', 'Unique')), 'medium' if str(report_row.get('Duplicate Type', '')) != 'Unique' else 'low')}
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
+                st.subheader(f"Report Inspector: {selected_name}")
 
                 r1, r2, r3, r4, r5 = st.columns(5)
                 r1.metric("Fields", int(report_row['Field Count']))
