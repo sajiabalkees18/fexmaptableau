@@ -4550,9 +4550,10 @@ if analysis_result:
                 for _, row in overview_df.sort_values(['FEX Name', 'File Path']).iterrows()
             ]
             selected_option = st.selectbox(
-                "Choose a report to inspect",
-                report_options,
-                key="report_explorer_choice",
+              "Choose a WebFOCUS report to inspect",
+               report_options,
+               key="report_explorer_choice",
+               label_visibility="collapsed"
             )
             selected_name, selected_path, _ = [part.strip() for part in selected_option.split('|', 2)]
 
