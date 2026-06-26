@@ -2838,7 +2838,7 @@ st.markdown(
     .kash-title {
         font-size: 2.8rem;
         font-weight: 900;
-        color: var(--kash-gold);
+        color: #FFFFFF;
         margin: 0;
         letter-spacing: 0;
     }
@@ -2852,9 +2852,20 @@ st.markdown(
     }
     .section-label {
         color: var(--kash-navy);
-        font-size: 1.2rem;
-        font-weight: 800;
+        font-size: 1.35rem;
+        font-weight: 900;
         margin: 18px 0 8px 0;
+    }
+    div[data-testid="stSelectbox"] div[data-baseweb="select"] > div {
+        background-color: #FFFFFF;
+        border: 1px solid var(--kash-border);
+        border-radius: 8px;
+        color: var(--kash-deep);
+        box-shadow: 0 6px 18px rgba(15, 23, 42, 0.045);
+    }
+    div[data-testid="stSelectbox"] label {
+        color: var(--kash-deep);
+        font-weight: 800;
     }
     div[data-testid="stMetric"] {
         background: var(--kash-card);
@@ -2999,6 +3010,7 @@ st.markdown(
     div[data-testid="stTabs"] button {
         color: var(--kash-deep);
         font-weight: 900;
+        font-size: 1.05rem;
         padding-left: 18px;
         padding-right: 18px;
     }
@@ -3037,7 +3049,7 @@ st.markdown(
     """
     <div class="kash-hero">
       <div class="kash-title">KashMap</div>
-      <div class="kash-subtitle">WebFOCUS to Power BI Migration Helper</div>
+      <div class="kash-subtitle">WebFOCUS to PowerBI Migration Helper</div>
     </div>
     """,
     unsafe_allow_html=True,
@@ -4571,12 +4583,6 @@ if analysis_result:
                 r3.metric("Filters", int(report_row['Filter Count']))
                 r4.metric("JOIN/MATCH", int(report_row['Join / Match Count']))
                 r5.metric("Drilldowns", int(report_row.get('Drilldown Count', 0)))
-
-                st.info(
-                    f"Detected source/lookup tables: {report_row['Source Tables'] or 'no detected real source/lookup table'}. "
-                    f"This report uses {report_row['Field Count']} detected fields, has {report_row['Formula Count']} formulas, "
-                    f"{report_row['Filter Count']} filters/parameters, and {report_row['Join / Match Count']} JOIN/MATCH rows."
-                )
 
                 report_tabs = st.tabs([
                     "Start Here",
