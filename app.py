@@ -2869,6 +2869,16 @@ st.markdown(
         border-radius: 8px;
         box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
     }
+    div[data-testid="stVerticalBlockBorderWrapper"]:has(.upload-card-primary) {
+        background: linear-gradient(180deg, #F8FBFF 0%, #F1F7FF 100%);
+        border-color: #C9DDF5;
+        box-shadow: 0 6px 18px rgba(31, 78, 121, 0.08);
+    }
+    div[data-testid="stVerticalBlockBorderWrapper"]:has(.upload-card-secondary) {
+        background: linear-gradient(180deg, #FBFEFC 0%, #F1FBF7 100%);
+        border-color: #CBE8DB;
+        box-shadow: 0 6px 18px rgba(46, 125, 50, 0.07);
+    }
     .upload-card-head {
         margin-bottom: 12px;
     }
@@ -2889,8 +2899,16 @@ st.markdown(
         line-height: 1.25;
     }
     .upload-icon {
+        align-items: center;
+        background: #FFFFFF;
+        border: 1px solid rgba(15, 23, 42, 0.08);
+        border-radius: 8px;
+        display: inline-flex;
         font-size: 1.35rem;
+        height: 36px;
+        justify-content: center;
         line-height: 1;
+        width: 36px;
     }
     .upload-badge {
         border-radius: 999px;
@@ -2948,7 +2966,7 @@ st.markdown(
         font-weight: 900;
     }
     div[data-testid="stFileUploader"] section {
-        background: #F8FAFC;
+        background: rgba(255, 255, 255, 0.78);
         border: 1px dashed #CBD5E1;
         border-radius: 8px;
     }
@@ -3183,7 +3201,7 @@ with upload_col:
     with st.container(border=True):
         st.markdown(
             """
-            <div class="upload-card-head">
+            <div class="upload-card-head upload-card-primary">
               <div class="upload-title-row">
                 <div class="upload-title-main"><span class="upload-icon">📄</span><span>Upload WebFOCUS FEX Files</span></div>
                 <span class="upload-badge upload-badge-required">Required</span>
@@ -3222,7 +3240,7 @@ with ra_col:
     with st.container(border=True):
         st.markdown(
             """
-            <div class="upload-card-head">
+            <div class="upload-card-head upload-card-secondary">
               <div class="upload-title-row">
                 <div class="upload-title-main"><span class="upload-icon">📊</span><span>Optional Resource Analyzer</span></div>
                 <span class="upload-badge upload-badge-optional">Optional</span>
