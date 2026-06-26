@@ -2856,6 +2856,106 @@ st.markdown(
         font-weight: 900;
         margin: 18px 0 8px 0;
     }
+    .section-help {
+        color: #475569;
+        font-size: 0.96rem;
+        line-height: 1.5;
+        margin: -2px 0 14px 0;
+        max-width: 980px;
+    }
+    div[data-testid="stVerticalBlockBorderWrapper"] {
+        background: #FFFFFF;
+        border: 1px solid #E5E7EB;
+        border-radius: 8px;
+        box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
+    }
+    .upload-card-head {
+        margin-bottom: 12px;
+    }
+    .upload-title-row {
+        align-items: flex-start;
+        display: flex;
+        gap: 12px;
+        justify-content: space-between;
+        margin-bottom: 8px;
+    }
+    .upload-title-main {
+        align-items: center;
+        color: var(--kash-deep);
+        display: flex;
+        font-size: 1.1rem;
+        font-weight: 900;
+        gap: 9px;
+        line-height: 1.25;
+    }
+    .upload-icon {
+        font-size: 1.35rem;
+        line-height: 1;
+    }
+    .upload-badge {
+        border-radius: 999px;
+        display: inline-block;
+        flex: 0 0 auto;
+        font-size: 0.74rem;
+        font-weight: 900;
+        padding: 5px 10px;
+        text-transform: uppercase;
+    }
+    .upload-badge-required {
+        background: var(--kash-navy);
+        color: #FFFFFF;
+    }
+    .upload-badge-optional {
+        background: #FFFFFF;
+        border: 1px solid #BFDBFE;
+        color: #1F4E79;
+    }
+    .upload-copy {
+        color: #475569;
+        font-size: 0.93rem;
+        line-height: 1.45;
+        margin: 0;
+    }
+    .settings-note {
+        background: #F8FAFC;
+        border: 1px solid var(--kash-border);
+        border-radius: 8px;
+        color: #334155;
+        font-size: 0.93rem;
+        line-height: 1.45;
+        margin-bottom: 14px;
+        padding: 12px 14px;
+    }
+    div[role="radiogroup"] {
+        gap: 8px;
+    }
+    div[role="radiogroup"] label {
+        background: #FFFFFF;
+        border: 1px solid var(--kash-border);
+        border-radius: 8px;
+        min-height: 38px;
+        padding: 7px 12px;
+    }
+    div[role="radiogroup"] label > div:first-child {
+        display: none;
+    }
+    div[role="radiogroup"] label:has(input:checked) {
+        background: var(--kash-navy);
+        border-color: var(--kash-navy);
+    }
+    div[role="radiogroup"] label:has(input:checked) p {
+        color: #FFFFFF;
+        font-weight: 900;
+    }
+    div[data-testid="stFileUploader"] section {
+        background: #F8FAFC;
+        border: 1px dashed #CBD5E1;
+        border-radius: 8px;
+    }
+    div[data-testid="stFileUploader"] label {
+        color: var(--kash-deep);
+        font-weight: 800;
+    }
     div[data-testid="stSelectbox"] div[data-baseweb="select"] > div {
         background-color: #FFFFFF;
         border: 1px solid var(--kash-border);
@@ -3067,45 +3167,108 @@ with st.expander("How to use KashMap", expanded=True):
     )
 
 st.markdown('<div class="section-label">Upload Files</div>', unsafe_allow_html=True)
+st.markdown(
+    """
+    <div class="section-help">
+      Upload your WebFOCUS reports. KashMap will inspect sources, joins, filters,
+      HOLD files, DEFINE logic, duplicates, and Power BI build suggestions.
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
 
-upload_col, ra_col = st.columns([1.2, 1])
+upload_col, ra_col = st.columns([1.15, 1], gap="large")
 
 with upload_col:
-    mode = st.radio("FEX input type", ["Multiple FEX Files", "ZIP File"], horizontal=True)
-
-    if mode == "Multiple FEX Files":
-        uploaded_fex_files = st.file_uploader(
-            "Upload one or more .fex files",
-            type=["fex"],
-            accept_multiple_files=True,
+    with st.container(border=True):
+        st.markdown(
+            """
+            <div class="upload-card-head">
+              <div class="upload-title-row">
+                <div class="upload-title-main"><span class="upload-icon">📄</span><span>Upload WebFOCUS FEX Files</span></div>
+                <span class="upload-badge upload-badge-required">Required</span>
+              </div>
+              <p class="upload-copy">Drag and drop one or more .fex reports, or upload a ZIP folder that contains them.</p>
+            </div>
+            """,
+            unsafe_allow_html=True,
         )
-        uploaded_zip = None
-    else:
-        uploaded_zip = st.file_uploader("Upload ZIP file containing FEX files", type=["zip"])
-        uploaded_fex_files = []
+        mode = st.radio(
+            "FEX input type",
+            ["Multiple FEX Files", "ZIP File"],
+            horizontal=True,
+            label_visibility="collapsed",
+        )
+
+        if mode == "Multiple FEX Files":
+            uploaded_fex_files = st.file_uploader(
+                "Choose FEX files",
+                type=["fex"],
+                accept_multiple_files=True,
+                help="Supports multiple .fex files.",
+            )
+            uploaded_zip = None
+            st.caption("Supports multiple .fex files.")
+        else:
+            uploaded_zip = st.file_uploader(
+                "Choose ZIP file",
+                type=["zip"],
+                help="Upload a ZIP folder containing WebFOCUS .fex files.",
+            )
+            uploaded_fex_files = []
+            st.caption("ZIP files are scanned for .fex reports.")
 
 with ra_col:
-    resource_analyzer_file = st.file_uploader(
-        "Optional: Upload Resource Analyzer file",
-        type=["xlsx", "xls", "csv"],
-        help="Optional. Upload this only if you want to match/filter reports using Resource Analyzer data.",
+    with st.container(border=True):
+        st.markdown(
+            """
+            <div class="upload-card-head">
+              <div class="upload-title-row">
+                <div class="upload-title-main"><span class="upload-icon">📊</span><span>Optional Resource Analyzer</span></div>
+                <span class="upload-badge upload-badge-optional">Optional</span>
+              </div>
+              <p class="upload-copy">Upload Excel or CSV Resource Analyzer data to match active reports.</p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        resource_analyzer_file = st.file_uploader(
+            "Choose Resource Analyzer file",
+            type=["xlsx", "xls", "csv"],
+            help="Optional. Upload this only if you want to match/filter reports using Resource Analyzer data.",
+        )
+        st.caption("XLSX, XLS, CSV supported.")
+
+output_name = "KashMap_WebFOCUS_Migration_Output.xlsx"
+ai_usage_mode = "Minimal"
+use_llm_translation = False
+llm_translate_formulas = False
+llm_translate_filters = False
+llm_max_rows = 200
+llm_model = "gpt-4.1-mini"
+
+with st.expander("⚙️ Advanced Settings", expanded=False):
+    st.markdown(
+        """
+        <div class="settings-note">
+          Analysis Mode: Rule-based inspection with optional AI assistance when needed.
+          KashMap uses rule-based analysis by default. Automatic AI calls stay at 0 unless Full Assist is enabled.
+        </div>
+        """,
+        unsafe_allow_html=True,
     )
     output_name = st.text_input("Output file name", value="KashMap_WebFOCUS_Migration_Output.xlsx")
     ai_usage_mode = st.radio(
-        "AI Usage Mode",
+        "AI assistance",
         ["Minimal", "Off", "Full Assist"],
         index=0,
-        help="Minimal mode makes zero automatic AI calls. Use AI only later when the user asks for a generated explanation.",
+        help="Minimal keeps automatic AI calls at 0. Full Assist can translate selected complex expressions during analysis.",
         horizontal=True,
     )
     use_llm_translation = ai_usage_mode == "Full Assist"
-    llm_translate_formulas = False
-    llm_translate_filters = False
-    llm_max_rows = 200
-    llm_model = "gpt-4.1-mini"
 
     if ai_usage_mode == "Minimal":
-        st.caption("Recommended. Rule-based inspector. Automatic AI calls: 0.")
+        st.caption("Recommended. Rule-based inspector. Automatic AI calls: 0. Manual translator remains available on demand.")
     elif ai_usage_mode == "Off":
         st.caption("AI is off. KashMap will use only rule-based parsing and templates.")
     else:
@@ -3153,8 +3316,10 @@ with st.expander("Translate one WebFOCUS expression or query", expanded=False):
         key="manual_llm_expression",
     )
     if st.button("Translate to Power BI", key="manual_llm_translate"):
-        client = get_openai_client()
-        if client is None:
+        client = None if ai_usage_mode == "Off" else get_openai_client()
+        if ai_usage_mode == "Off":
+            st.error("AI assistance is set to Off. Open Advanced Settings and choose Minimal or Full Assist to use the translator.")
+        elif client is None:
             st.error("OpenAI is not configured. Add OPENAI_API_KEY to .streamlit/secrets.toml and make sure openai is in requirements.txt.")
         elif not manual_expression.strip():
             st.warning("Paste a WebFOCUS expression or query first.")
@@ -3248,7 +3413,7 @@ def ai_usage_counts(overview_df, ai_mode):
 
     scores = [report_complexity_score(row) for _, row in overview_df.iterrows()]
 
-    if ai_mode == 'Off':
+    if ai_mode in {'Minimal', 'Off'}:
         ai_reports = 0
     elif ai_mode == 'Smart':
         ai_reports = sum(1 for score in scores if score >= 18)
@@ -4536,7 +4701,7 @@ if analysis_result:
         selected_fex_count = analysis_result["selected_fex_count"]
         ra_uploaded = analysis_result["ra_uploaded"]
         fn = analysis_result["fn"]
-        ai_mode = analysis_result.get("llm_options", {}).get("mode", "Smart")
+        ai_mode = analysis_result.get("llm_options", {}).get("mode", "Minimal")
         overview_df = display_tables['overview']
 
         show_download_button(output_stream, fn, "download_top")
