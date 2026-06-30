@@ -3537,7 +3537,7 @@ def show_download_button(output_stream, file_name, key):
     )
 
 
-def show_table_or_info(df, message, large=False, height=360):
+def show_table_or_info(df, message, large=False, height=None):
     if df is None or df.empty:
         st.info(message)
         return
