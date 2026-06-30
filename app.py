@@ -3897,8 +3897,11 @@ def render_source_output_flow(report_row, source_df, lineage_df, join_df, final_
     with st.expander("View raw technical flow"):
         st.code('\n'.join(lines), language='text')
     with st.expander("Show lineage evidence"):
-        show_table_or_info(lineage_df, "No HOLD lineage steps found for this report.")
-
+      show_table_or_info(
+        lineage_df,
+        "No HOLD lineage steps found for this report.",
+        large=True,
+    )
 
 def render_source_files_tables(source_df, report_row):
     if source_df is None or source_df.empty:
