@@ -2849,18 +2849,18 @@ st.markdown(
         top: 0;
         right: 0;
         bottom: 0;
-        width: 42%;
-        z-index: -1;
-        opacity: 0.55;
-        background-image:
-            linear-gradient(120deg, rgba(255, 90, 31, 0.16) 1px, transparent 1px),
-            linear-gradient(35deg, rgba(255, 90, 31, 0.10) 1px, transparent 1px),
-            radial-gradient(circle at 42% 25%, rgba(255, 90, 31, 0.34) 0 3px, transparent 4px),
-            radial-gradient(circle at 72% 58%, rgba(255, 90, 31, 0.24) 0 2px, transparent 3px),
-            radial-gradient(circle at 30% 76%, rgba(255, 90, 31, 0.22) 0 2px, transparent 3px);
-        background-size: 98px 98px, 142px 142px, auto, auto, auto;
+        width: 56%;
+        z-index: 0;
+        opacity: 0.72;
+        pointer-events: none;
+        background-image: url("data:image/svg+xml,%3Csvg width='760' height='220' viewBox='0 0 760 220' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' stroke='%23ff5a1f' stroke-width='1.35' stroke-linecap='round'%3E%3Cpath opacity='.28' d='M18 178 C110 40 226 34 330 104 S520 184 732 42'/%3E%3Cpath opacity='.18' d='M52 22 C142 116 238 134 372 72 S598 8 736 132'/%3E%3Cpath opacity='.22' d='M112 212 C204 92 310 82 418 142 S586 202 750 94'/%3E%3Cpath opacity='.16' d='M0 92 L126 46 L238 128 L364 56 L498 144 L646 84 L760 124'/%3E%3Cpath opacity='.14' d='M84 168 L210 84 L338 162 L466 82 L608 152 L724 50'/%3E%3C/g%3E%3Cg fill='%23111827'%3E%3Ccircle opacity='.45' cx='126' cy='46' r='3'/%3E%3Ccircle opacity='.35' cx='238' cy='128' r='2.5'/%3E%3Ccircle opacity='.4' cx='364' cy='56' r='3'/%3E%3Ccircle opacity='.35' cx='498' cy='144' r='2.5'/%3E%3Ccircle opacity='.42' cx='646' cy='84' r='3'/%3E%3C/g%3E%3Cg fill='%23ff5a1f'%3E%3Ccircle opacity='.26' cx='210' cy='84' r='4'/%3E%3Ccircle opacity='.24' cx='418' cy='142' r='4'/%3E%3Ccircle opacity='.22' cx='608' cy='152' r='4'/%3E%3C/g%3E%3C/svg%3E");
+        background-repeat: no-repeat;
+        background-size: cover;
+        background-position: right center;
     }
     .kash-title {
+        position: relative;
+        z-index: 1;
         font-size: 2.8rem;
         font-weight: 900;
         color: var(--kash-orange);
@@ -2874,12 +2874,17 @@ st.markdown(
         color: var(--kash-orange);
     }
     .kash-subtitle {
+        position: relative;
+        z-index: 1;
         font-size: 1.15rem;
         font-weight: 700;
         color: var(--kash-deep);
         margin-top: 8px;
         max-width: 980px;
         line-height: 1.55;
+    }
+    .kash-subtitle-accent {
+        color: var(--kash-orange);
     }
     .section-label {
         color: var(--kash-navy);
@@ -2888,14 +2893,14 @@ st.markdown(
         margin: 18px 0 8px 0;
     }
     div[data-testid="stMetric"] {
-        background: var(--kash-card);
+        background: #FFFFFF;
         border: 1px solid var(--kash-border);
         border-radius: 8px;
         padding: 14px 16px;
         box-shadow: 0 8px 24px rgba(15, 23, 42, 0.055);
     }
     .wizard-card {
-        background: var(--kash-card);
+        background: #FFFFFF;
         border: 1px solid var(--kash-border);
         border-radius: 8px;
         padding: 22px;
@@ -2974,7 +2979,7 @@ st.markdown(
         margin-bottom: 4px;
     }
     .workspace-card {
-        background: var(--kash-card);
+        background: #FFFFFF;
         border: 1px solid var(--kash-border);
         border-radius: 8px;
         padding: 20px;
@@ -3011,7 +3016,7 @@ st.markdown(
     .pill-review { background: #FEF3C7; color: #92400E; }
     .pill-ok { background: #DCFCE7; color: #166534; }
     .report-header {
-        background: linear-gradient(135deg, #FFFFFF 0%, #F8FAFC 70%, #FFF7D6 100%);
+        background: #FFFFFF;
         border: 1px solid var(--kash-border);
         border-radius: 8px;
         padding: 22px 24px;
@@ -3049,6 +3054,23 @@ st.markdown(
     div[data-baseweb="tab-highlight"] {
         background-color: var(--kash-gold);
         height: 3px;
+    }
+    div[data-testid="stDataFrame"],
+    div[data-testid="stTable"] {
+        background: #FFFFFF;
+        border: 1px solid var(--kash-border);
+        border-radius: 8px;
+        overflow: hidden;
+    }
+    div[data-testid="stDataFrame"] [role="grid"],
+    div[data-testid="stDataFrame"] canvas,
+    div[data-testid="stTable"] table {
+        background: #FFFFFF;
+    }
+    div[data-testid="stDataFrame"] [role="columnheader"],
+    div[data-testid="stTable"] thead tr th {
+        background: #FAFAFA;
+        color: var(--kash-muted);
     }
     .stButton > button, .stDownloadButton > button {
         border-radius: 10px;
@@ -3089,7 +3111,7 @@ st.markdown(
     """
     <div class="kash-hero">
       <div class="kash-title"><span class="kash-title-kash">Kash</span><span class="kash-title-map">Map</span></div>
-      <div class="kash-subtitle">Break Down WebFOCUS Complexity for Faster Power BI Migration</div>
+      <div class="kash-subtitle">Break Down <span class="kash-subtitle-accent">WebFOCUS</span> Complexity for Faster <span class="kash-subtitle-accent">Power BI</span> Migration</div>
     </div>
     """,
     unsafe_allow_html=True,
@@ -3131,10 +3153,6 @@ with ra_col:
         help="Optional. Upload this only if you want to match/filter reports using Resource Analyzer data.",
     )
     output_name = st.text_input("Output file name", value="KashMap_WebFOCUS_Migration_Output.xlsx")
-    st.caption(
-        "KashMap uses a rule-based inspection engine to analyze WebFOCUS reports "
-        "and recommend the best Power BI build path."
-    )
     ai_usage_mode = "Minimal"
     use_llm_translation = False
     llm_translate_formulas = False
