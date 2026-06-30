@@ -41,20 +41,20 @@ BORDER = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
 WRAP_TOP = Alignment(wrap_text=True, vertical='top')
 
 COLORS = {
-    'header': ('1F4E79', 'FFFFFF'),
-    'source': ('DDEBF7', '000000'),
-    'define': ('E2EFDA', '000000'),
-    'compute': ('FFF2CC', '000000'),
-    'by_real': ('EBF3FB', '000000'),
-    'by_calc': ('F4ECFA', '000000'),
-    'grp_a': ('FFE699', '7B5B00'),
-    'grp_b': ('C6EFCE', '276221'),
-    'grp_c': ('DAEEF3', '17375E'),
-    'grp_d': ('F2DCDB', '833C00'),
-    'unique': ('F2F2F2', '7F7F7F'),
-    'unparsed': ('EDEDED', 'AAAAAA'),
-    's2_yes': ('FFE699', '7B5B00'),
-    's2_no': ('F2F2F2', '7F7F7F'),
+    'header': ('FF5A1F', 'FFFFFF'),
+    'source': ('FFF0E8', '2A2A2A'),
+    'define': ('FFE0D1', '2A2A2A'),
+    'compute': ('FFD0B8', '2A2A2A'),
+    'by_real': ('FFF7F2', '2A2A2A'),
+    'by_calc': ('FFE8DC', '2A2A2A'),
+    'grp_a': ('FF5A1F', 'FFFFFF'),
+    'grp_b': ('2A2A2A', 'FFFFFF'),
+    'grp_c': ('FFD0B8', '8A2E0F'),
+    'grp_d': ('FFF0E8', '2A2A2A'),
+    'unique': ('F5F5F5', '555555'),
+    'unparsed': ('EDEDED', '9A9A9A'),
+    's2_yes': ('FF5A1F', 'FFFFFF'),
+    's2_no': ('F5F5F5', '555555'),
 }
 
 GROUP_COLOR_CYCLE = ['grp_a', 'grp_b', 'grp_c', 'grp_d']
@@ -2806,21 +2806,23 @@ st.markdown(
     """
     <style>
     :root {
-        --kash-bg: #F6F4EF;
+        --kash-bg: #FFFFFF;
         --kash-card: #FFFFFF;
-        --kash-navy: #102A43;
-        --kash-deep: #0B1F33;
-        --kash-blue: #2F80ED;
-        --kash-blue-soft: #EAF2FF;
-        --kash-gold: #C9A227;
+        --kash-black: #050505;
+        --kash-charcoal: #2A2A2A;
+        --kash-deep: #050505;
+        --kash-orange: #FF5A1F;
+        --kash-orange-dark: #E94B13;
+        --kash-orange-soft: #FFF0E8;
+        --kash-orange-line: rgba(255, 90, 31, 0.32);
         --kash-green: #2E7D32;
-        --kash-orange: #D97706;
         --kash-red: #B42318;
-        --kash-border: #E3E7ED;
-        --kash-muted: #64748B;
+        --kash-border: #F0D7CC;
+        --kash-muted: #5F5F5F;
     }
     .stApp {
         background: var(--kash-bg);
+        color: var(--kash-charcoal);
     }
     .main .block-container {
         padding-top: 1.4rem;
@@ -2828,30 +2830,55 @@ st.markdown(
         max-width: 1480px;
     }
     .kash-hero {
-        border: 1px solid rgba(201, 162, 39, 0.28);
-        background: linear-gradient(135deg, #0B1F33 0%, #102A43 62%, #1F4E79 100%);
+        position: relative;
+        overflow: hidden;
+        border: 1px solid rgba(255, 90, 31, 0.24);
+        background:
+            linear-gradient(110deg, rgba(255, 90, 31, 0.18) 1px, transparent 1px) 0 0 / 86px 68px,
+            linear-gradient(27deg, rgba(255, 90, 31, 0.13) 1px, transparent 1px) 0 0 / 112px 84px,
+            radial-gradient(circle at 18% 24%, rgba(255, 90, 31, 0.12) 0 2px, transparent 3px),
+            radial-gradient(circle at 78% 36%, rgba(5, 5, 5, 0.2) 0 2px, transparent 3px),
+            #FFFFFF;
         border-radius: 8px;
         padding: 30px 34px;
         margin-bottom: 20px;
-        box-shadow: 0 18px 44px rgba(15, 23, 42, 0.16);
+        box-shadow: 0 18px 42px rgba(255, 90, 31, 0.09);
+    }
+    .kash-hero::before,
+    .kash-hero::after {
+        content: "";
+        position: absolute;
+        inset: auto -4% 20% auto;
+        width: 42%;
+        height: 1px;
+        background: var(--kash-orange-line);
+        transform: rotate(-14deg);
+    }
+    .kash-hero::after {
+        inset: 28% auto auto -6%;
+        width: 38%;
+        transform: rotate(16deg);
     }
     .kash-title {
         font-size: 2.8rem;
         font-weight: 900;
-        color: var(--kash-gold);
+        color: var(--kash-black);
         margin: 0;
         letter-spacing: 0;
+    }
+    .kash-title .accent {
+        color: var(--kash-orange);
     }
     .kash-subtitle {
         font-size: 1.15rem;
         font-weight: 700;
-        color: #F8FAFC;
+        color: var(--kash-charcoal);
         margin-top: 8px;
         max-width: 980px;
         line-height: 1.55;
     }
     .section-label {
-        color: var(--kash-navy);
+        color: var(--kash-black);
         font-size: 1.2rem;
         font-weight: 800;
         margin: 18px 0 8px 0;
@@ -2861,7 +2888,7 @@ st.markdown(
         border: 1px solid var(--kash-border);
         border-radius: 8px;
         padding: 14px 16px;
-        box-shadow: 0 8px 24px rgba(15, 23, 42, 0.055);
+        box-shadow: 0 8px 22px rgba(255, 90, 31, 0.06);
     }
     .wizard-card {
         background: var(--kash-card);
@@ -2869,15 +2896,15 @@ st.markdown(
         border-radius: 8px;
         padding: 22px;
         margin-bottom: 16px;
-        box-shadow: 0 8px 24px rgba(15, 23, 42, 0.06);
+        box-shadow: 0 8px 22px rgba(255, 90, 31, 0.06);
     }
     .wizard-card h3 {
-        color: var(--kash-navy);
+        color: var(--kash-black);
         font-size: 1.15rem;
         margin: 0 0 10px 0;
     }
     .wizard-card p {
-        color: #334155;
+        color: var(--kash-charcoal);
         line-height: 1.45;
         margin: 4px 0 10px 0;
     }
@@ -2885,51 +2912,51 @@ st.markdown(
         display: inline-block;
         padding: 5px 10px;
         border-radius: 999px;
-        background-color: var(--kash-blue-soft);
-        color: var(--kash-navy);
+        background-color: var(--kash-orange-soft);
+        color: var(--kash-black);
         font-size: 0.78rem;
         font-weight: 700;
         margin-right: 6px;
         margin-bottom: 6px;
     }
     .badge-high {
-        background-color: var(--kash-navy);
+        background-color: var(--kash-black);
         color: #FFFFFF;
     }
     .badge-medium {
-        background-color: #FEF3C7;
-        color: #92400E;
+        background-color: #FFE0D1;
+        color: #8A2E0F;
     }
     .badge-low {
-        background-color: #DCFCE7;
-        color: #166534;
+        background-color: #F5F5F5;
+        color: #4A4A4A;
     }
     .badge-sql {
-        background-color: var(--kash-navy);
+        background-color: var(--kash-black);
         color: #FFFFFF;
     }
     .badge-pq {
-        background-color: var(--kash-blue-soft);
-        color: #0B4DB3;
+        background-color: var(--kash-orange-soft);
+        color: var(--kash-orange-dark);
     }
     .badge-dax {
-        background-color: #F3E8FF;
-        color: #6B21A8;
+        background-color: #FFE8DC;
+        color: #8A2E0F;
     }
     .badge-visual {
-        background-color: #FFF7D6;
-        color: #7A5C00;
+        background-color: #FFD0B8;
+        color: #8A2E0F;
     }
     .badge-review {
-        background-color: #FEF3C7;
-        color: #92400E;
+        background-color: #FFE0D1;
+        color: #8A2E0F;
     }
     .badge-error {
         background-color: #FEE2E2;
         color: var(--kash-red);
     }
     .step-title {
-        color: var(--kash-navy);
+        color: var(--kash-black);
         font-weight: 800;
         margin-bottom: 4px;
     }
@@ -2938,12 +2965,12 @@ st.markdown(
         border: 1px solid var(--kash-border);
         border-radius: 8px;
         padding: 20px;
-        box-shadow: 0 8px 24px rgba(15, 23, 42, 0.055);
+        box-shadow: 0 8px 22px rgba(255, 90, 31, 0.055);
         margin-bottom: 14px;
     }
     .report-card {
         min-height: 168px;
-        border-top: 4px solid var(--kash-gold);
+        border-top: 4px solid var(--kash-orange);
     }
     .report-title {
         color: var(--kash-deep);
@@ -2966,16 +2993,19 @@ st.markdown(
         margin-right: 6px;
         margin-bottom: 6px;
     }
-    .pill-sql { background: var(--kash-navy); color: #FFFFFF; }
-    .pill-pq { background: var(--kash-blue-soft); color: var(--kash-blue); }
-    .pill-review { background: #FEF3C7; color: #92400E; }
-    .pill-ok { background: #DCFCE7; color: #166534; }
+    .pill-sql { background: var(--kash-black); color: #FFFFFF; }
+    .pill-pq { background: var(--kash-orange-soft); color: var(--kash-orange-dark); }
+    .pill-review { background: #FFE0D1; color: #8A2E0F; }
+    .pill-ok { background: #F5F5F5; color: #4A4A4A; }
     .report-header {
-        background: linear-gradient(135deg, #FFFFFF 0%, #F8FAFC 70%, #FFF7D6 100%);
+        background:
+            linear-gradient(116deg, rgba(255, 90, 31, 0.13) 1px, transparent 1px) 0 0 / 92px 74px,
+            linear-gradient(24deg, rgba(255, 90, 31, 0.1) 1px, transparent 1px) 0 0 / 124px 86px,
+            #FFFFFF;
         border: 1px solid var(--kash-border);
         border-radius: 8px;
         padding: 22px 24px;
-        box-shadow: 0 10px 28px rgba(15, 23, 42, 0.06);
+        box-shadow: 0 10px 26px rgba(255, 90, 31, 0.06);
         margin: 12px 0 16px 0;
     }
     .report-header h2 {
@@ -2985,7 +3015,7 @@ st.markdown(
         letter-spacing: 0;
     }
     .report-header p {
-        color: #334155;
+        color: var(--kash-charcoal);
         margin: 0 0 12px 0;
         line-height: 1.45;
     }
@@ -2994,7 +3024,7 @@ st.markdown(
         border: 1px solid var(--kash-border);
         border-radius: 8px;
         padding: 16px;
-        box-shadow: 0 8px 20px rgba(15, 23, 42, 0.045);
+        box-shadow: 0 8px 20px rgba(255, 90, 31, 0.05);
     }
     div[data-testid="stTabs"] button {
         color: var(--kash-deep);
@@ -3003,22 +3033,33 @@ st.markdown(
         padding-right: 18px;
     }
     div[data-testid="stTabs"] button[aria-selected="true"] {
-        color: var(--kash-navy);
-        border-bottom-color: var(--kash-gold);
+        color: var(--kash-orange);
+        border-bottom-color: var(--kash-orange);
     }
     div[data-baseweb="tab-highlight"] {
-        background-color: var(--kash-gold);
+        background-color: var(--kash-orange);
         height: 3px;
     }
     .stButton > button, .stDownloadButton > button {
         border-radius: 8px;
-        border: 1px solid var(--kash-border);
+        border: 1px solid var(--kash-orange);
         font-weight: 800;
+        color: var(--kash-black);
+        background: #FFFFFF;
     }
     .stButton > button[kind="primary"] {
-        background: var(--kash-navy);
-        border-color: var(--kash-navy);
+        background: var(--kash-black);
+        border-color: var(--kash-black);
         color: white;
+    }
+    .stButton > button:hover, .stDownloadButton > button:hover {
+        border-color: var(--kash-orange-dark);
+        color: var(--kash-orange-dark);
+    }
+    .stButton > button[kind="primary"]:hover {
+        background: var(--kash-orange);
+        border-color: var(--kash-orange);
+        color: #FFFFFF;
     }
     @media (max-width: 700px) {
         .kash-title {
@@ -3036,7 +3077,7 @@ st.markdown(
 st.markdown(
     """
     <div class="kash-hero">
-      <div class="kash-title">KashMap</div>
+      <div class="kash-title">Kash<span class="accent">Map</span></div>
       <div class="kash-subtitle">WebFOCUS to Power BI Migration Helper</div>
     </div>
     """,
