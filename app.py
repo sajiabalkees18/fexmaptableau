@@ -2909,6 +2909,55 @@ st.markdown(
     box-shadow: 0 1px 3px rgba(16, 24, 40, 0.06);
     margin-bottom: 16px;
 }
+.card-title {
+    font-size: 1rem;
+    font-weight: 800;
+    color: #1F2937;
+    margin-bottom: 6px;
+}
+
+.card-subtitle {
+    font-size: 0.86rem;
+    color: #6B7280;
+    margin-bottom: 14px;
+}
+
+.badge-required {
+    width: fit-content;
+    margin-left: auto;
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: #B42318;
+    background: #FFF1F0;
+    border: 1px solid #FFE1DF;
+    border-radius: 999px;
+    padding: 6px 10px;
+    text-align: center;
+}
+
+.badge-optional {
+    width: fit-content;
+    margin-left: auto;
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: #475467;
+    background: #F2F4F7;
+    border: 1px solid #E4E7EC;
+    border-radius: 999px;
+    padding: 6px 10px;
+    text-align: center;
+}
+
+.file-count-box {
+    background: #F8FAFC;
+    border: 1px solid #E5E7EB;
+    border-radius: 12px;
+    padding: 10px 12px;
+    margin-top: 10px;
+    font-size: 0.88rem;
+    color: #374151;
+    font-weight: 600;
+}
 
 .card-title-row {
     display: flex;
@@ -3222,167 +3271,128 @@ with st.expander("How to use KashMap", expanded=True):
 
 st.markdown('<div class="section-label">Upload Files</div>', unsafe_allow_html=True)
 
-upload_col, side_col = st.columns([1.45, 1], gap="large")
+upload_col, side_col = st.columns([0.55, 0.45], gap="large")
 
 with upload_col:
-    st.markdown(
-        """
-        <div class="upload-card">
-            <div class="card-title-row">
+    upload_card = st.container(border=True)
+
+    with upload_card:
+        title_col, badge_col = st.columns([0.82, 0.18])
+
+        with title_col:
+            st.markdown(
+                """
                 <div class="card-title">Upload FEX Reports</div>
-                <div class="badge-required">Required</div>
-            </div>
-            <div class="card-subtitle">
-                Upload multiple .fex files or one ZIP folder containing FEX reports.
-            </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-    mode = st.radio(
-        "FEX input type",
-        ["Multiple FEX Files", "ZIP File"],
-        horizontal=True,
-        label_visibility="collapsed",
-    )
-
-    if mode == "Multiple FEX Files":
-        uploaded_fex_files = st.file_uploader(
-            "Add FEX files",
-            type=["fex"],
-            accept_multiple_files=True,
-            label_visibility="collapsed",
-        )
-        uploaded_zip = None
-
-        if uploaded_fex_files:
-            total_size = sum(getattr(file, "size", 0) for file in uploaded_fex_files)
-            st.markdown(
-                f"""
-                <div class="file-count-box">
-                    {len(uploaded_fex_files)} FEX file(s) uploaded · {total_size / 1024:.1f} KB total
+                <div class="card-subtitle">
+                    Upload multiple .fex files or one ZIP folder containing FEX reports.
                 </div>
                 """,
                 unsafe_allow_html=True,
             )
 
-            preview_files = uploaded_fex_files[:5]
-            file_rows = ""
-
-            for file in preview_files:
-                file_rows += f"""
-                <div class="file-row-preview">
-                    <span>📄 {escape(file.name)}</span>
-                    <span class="file-size-muted">{getattr(file, "size", 0) / 1024:.1f} KB</span>
-                </div>
-                """
-
-            remaining = len(uploaded_fex_files) - len(preview_files)
-
-            if remaining > 0:
-                file_rows += f"""
-                <div class="file-row-preview">
-                    <span>+ {remaining} more file(s)</span>
-                    <span class="file-size-muted">included</span>
-                </div>
-                """
-
+        with badge_col:
             st.markdown(
-                f"""
-                <div class="file-list-preview">
-                    {file_rows}
-                </div>
-                """,
+                '<div class="badge-required">Required</div>',
                 unsafe_allow_html=True,
             )
 
-    else:
-        uploaded_zip = st.file_uploader(
-            "Add ZIP file",
-            type=["zip"],
-            label_visibility="collapsed",
+        mode = st.radio(
+            "FEX input type",
+            ["Multiple FEX Files", "ZIP File"],
+            horizontal=True,
+            key="fex_input_type",
         )
-        uploaded_fex_files = []
 
-        if uploaded_zip:
-            st.markdown(
-                f"""
-                <div class="file-count-box">
-                    ZIP uploaded · {uploaded_zip.size / 1024:.1f} KB
-                </div>
-                <div class="file-list-preview">
-                    <div class="file-row-preview">
-                        <span>🗂️ {escape(uploaded_zip.name)}</span>
-                        <span class="file-size-muted">{uploaded_zip.size / 1024:.1f} KB</span>
+        if mode == "Multiple FEX Files":
+            uploaded_fex_files = st.file_uploader(
+                "Upload one or more .fex files",
+                type=["fex"],
+                accept_multiple_files=True,
+                key="fex_files_uploader",
+            )
+            uploaded_zip = None
+
+            if uploaded_fex_files:
+                total_size = sum(getattr(file, "size", 0) for file in uploaded_fex_files)
+
+                st.markdown(
+                    f"""
+                    <div class="file-count-box">
+                        {len(uploaded_fex_files)} FEX file(s) uploaded · {total_size / 1024:.1f} KB total
                     </div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
+                    """,
+                    unsafe_allow_html=True,
+                )
 
-    st.markdown("</div>", unsafe_allow_html=True)
+        else:
+            uploaded_zip = st.file_uploader(
+                "Upload ZIP file containing FEX files",
+                type=["zip"],
+                key="zip_file_uploader",
+            )
+            uploaded_fex_files = []
+
+            if uploaded_zip:
+                st.markdown(
+                    f"""
+                    <div class="file-count-box">
+                        ZIP uploaded · {uploaded_zip.size / 1024:.1f} KB
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
 
 
 with side_col:
-    st.markdown(
-        """
-        <div class="upload-card-small">
-            <div class="card-title-row">
+    ra_card = st.container(border=True)
+
+    with ra_card:
+        title_col, badge_col = st.columns([0.78, 0.22])
+
+        with title_col:
+            st.markdown(
+                """
                 <div class="card-title">Resource Analyzer File</div>
-                <div class="badge-optional">Optional</div>
-            </div>
-            <div class="card-subtitle">
-                Upload this only if you want to match or filter active reports.
-            </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-    resource_analyzer_file = st.file_uploader(
-        "Upload RA file",
-        type=["xlsx", "xls", "csv"],
-        help="Optional. Upload this only if you want to match/filter reports using Resource Analyzer data.",
-        label_visibility="collapsed",
-    )
-
-    if resource_analyzer_file:
-        st.markdown(
-            f"""
-            <div class="file-count-box">
-                RA file uploaded · {resource_analyzer_file.size / 1024:.1f} KB
-            </div>
-            <div class="file-list-preview">
-                <div class="file-row-preview">
-                    <span>📊 {escape(resource_analyzer_file.name)}</span>
-                    <span class="file-size-muted">{resource_analyzer_file.size / 1024:.1f} KB</span>
+                <div class="card-subtitle">
+                    Upload this only if you want to match or filter active reports.
                 </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+        with badge_col:
+            st.markdown(
+                '<div class="badge-optional">Optional</div>',
+                unsafe_allow_html=True,
+            )
+
+        resource_analyzer_file = st.file_uploader(
+            "Upload Resource Analyzer file",
+            type=["xlsx", "xls", "csv"],
+            help="Optional. Upload this only if you want to match/filter reports using Resource Analyzer data.",
+            key="resource_analyzer_uploader",
+        )
+
+    st.markdown("<div style='height: 18px;'></div>", unsafe_allow_html=True)
+
+    output_card = st.container(border=True)
+
+    with output_card:
+        st.markdown(
+            """
+            <div class="card-title">Output Settings</div>
+            <div class="card-subtitle">
+                Name of the generated Excel migration workbook.
             </div>
             """,
             unsafe_allow_html=True,
         )
 
-    st.markdown("</div>", unsafe_allow_html=True)
-
-    st.markdown(
-        """
-        <div class="upload-card-small">
-            <div class="card-title-row">
-                <div class="card-title">Output Settings</div>
-            </div>
-            <div class="card-subtitle">
-                Name of the generated Excel migration workbook.
-            </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-    output_name = st.text_input(
-        "Output file name",
-        value="KashMap_WebFOCUS_Migration_Output.xlsx",
-        label_visibility="collapsed",
-    )
-
-    st.markdown("</div>", unsafe_allow_html=True)
+        output_name = st.text_input(
+            "Output file name",
+            value="KashMap_WebFOCUS_Migration_Output.xlsx",
+            key="output_file_name",
+        )
 
     ai_usage_mode = "Minimal"
     use_llm_translation = False
@@ -3390,7 +3400,6 @@ with side_col:
     llm_translate_filters = False
     llm_max_rows = 200
     llm_model = "gpt-4.1-mini"
-
 llm_options = {
     "enabled": use_llm_translation,
     "formulas": llm_translate_formulas,
