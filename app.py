@@ -1,3 +1,4 @@
+
 import re
 import json
 import zipfile
@@ -2814,7 +2815,6 @@ st.markdown(
         --kash-orange: #FF5A1F;
         --kash-orange-dark: #E94B13;
         --kash-orange-soft: #FFF0E8;
-        --kash-orange-line: rgba(255, 90, 31, 0.32);
         --kash-green: #2E7D32;
         --kash-red: #B42318;
         --kash-border: #F0D7CC;
@@ -3108,11 +3108,8 @@ st.markdown(
 st.markdown(
     """
     <div class="kash-hero">
-      <div class="kash-hero-content">
-        <div class="kash-kicker">KashMap Migration Workspace</div>
-        <div class="kash-title">Break Down <span class="accent">WebFOCUS</span><br>Complexity</div>
-        <div class="kash-subtitle">Transform legacy FEX reports into clear Power BI build plans with source, join, filter, formula, and duplicate analysis.</div>
-      </div>
+      <div class="kash-title">KashMap</div>
+      <div class="kash-subtitle">WebFOCUS to Power BI Migration Helper</div>
     </div>
     """,
     unsafe_allow_html=True,
