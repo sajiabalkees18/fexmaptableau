@@ -9,6 +9,7 @@ from collections import Counter, defaultdict
 
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 try:
     from openai import OpenAI
 except Exception:
@@ -2808,7 +2809,7 @@ st.markdown(
     """
     <style>
     :root {
-        --kash-bg: #FFFFFF;
+        --kash-bg: #FBFAF8;
         --kash-section: #FBFAF8;
         --kash-card: #FFFFFF;
         --kash-navy: #1F2933;
@@ -2893,11 +2894,19 @@ st.markdown(
         margin: 18px 0 8px 0;
     }
     div[data-testid="stMetric"] {
-        background: #FFFFFF;
-        border: 1px solid var(--kash-border);
-        border-radius: 8px;
-        padding: 14px 16px;
-        box-shadow: 0 8px 24px rgba(15, 23, 42, 0.055);
+        background: linear-gradient(180deg, #FFFFFF 0%, #FFF8F4 100%);
+        border: 1px solid #FFD8CA;
+        border-radius: 14px;
+        padding: 18px 20px;
+        box-shadow: 0 8px 20px rgba(255, 87, 34, 0.06);
+    }
+    [data-testid="stMetricLabel"] {
+        color: #4B5563;
+        font-weight: 700;
+    }
+    [data-testid="stMetricValue"] {
+        color: #111827;
+        font-weight: 800;
     }
     .wizard-card {
         background: #FFFFFF;
@@ -2919,12 +2928,19 @@ st.markdown(
     }
     div[data-testid="stExpander"] {
         border: 1px solid var(--kash-border);
-        border-radius: 8px;
+        border-radius: 12px;
         background: #FFFFFF;
         box-shadow: none;
+        overflow: hidden;
     }
     div[data-testid="stExpander"]:hover {
-        border-left: 4px solid var(--kash-orange);
+        border-color: #FFD8CA;
+    }
+    .streamlit-expanderHeader {
+        background: #FFFFFF;
+        border: 1px solid #E5E7EB;
+        border-radius: 10px;
+        font-weight: 600;
     }
     .badge {
         display: inline-block;
@@ -3055,6 +3071,28 @@ st.markdown(
         background-color: var(--kash-gold);
         height: 3px;
     }
+    .inspector-panel {
+        background: #FFFFFF;
+        border: 1px solid #E8E8E8;
+        border-radius: 18px;
+        padding: 24px 26px 30px 26px;
+        box-shadow: 0 12px 35px rgba(17, 24, 39, 0.06);
+        margin-top: 24px;
+    }
+    .tab-panel {
+        background: #FBFAF8;
+        border: 1px solid #ECE9E4;
+        border-radius: 16px;
+        padding: 24px 26px;
+        margin-top: 18px;
+    }
+    div[data-baseweb="tab-panel"] {
+        background: #FBFAF8;
+        border: 1px solid #ECE9E4;
+        border-radius: 16px;
+        padding: 24px 26px;
+        margin-top: 18px;
+    }
     div[data-testid="stDataFrame"],
     div[data-testid="stTable"] {
         background: #FFFFFF;
@@ -3069,8 +3107,21 @@ st.markdown(
     }
     div[data-testid="stDataFrame"] [role="columnheader"],
     div[data-testid="stTable"] thead tr th {
-        background: #FAFAFA;
-        color: var(--kash-muted);
+        background: #111827;
+        color: #FFFFFF;
+        font-weight: 700;
+        font-size: 13px;
+    }
+    div[data-testid="stTable"] tbody tr:nth-child(even) {
+        background-color: #FFF8F4;
+    }
+    div[data-testid="stTable"] tbody tr:nth-child(odd) {
+        background-color: #FFFFFF;
+    }
+    div[data-testid="stTable"] tbody td {
+        border: 1px solid #E5E7EB;
+        padding: 10px;
+        font-size: 13px;
     }
     .stButton > button, .stDownloadButton > button {
         border-radius: 10px;
@@ -3107,15 +3158,130 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-st.markdown(
-    """
-    <div class="kash-hero">
-      <div class="kash-title"><span class="kash-title-kash">Kash</span><span class="kash-title-map">Map</span></div>
-      <div class="kash-subtitle">Break Down <span class="kash-subtitle-accent">WebFOCUS</span> Complexity for Faster <span class="kash-subtitle-accent">Power BI</span> Migration</div>
+hero_html = """
+<style>
+.hero-box {
+    position: relative;
+    height: 190px;
+    border: 1px solid #ffd8ca;
+    border-radius: 12px;
+    overflow: hidden;
+    background: #fffdfb;
+    margin: 8px 0 22px 0;
+}
+
+#particles-js {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+}
+
+.hero-content {
+    position: relative;
+    z-index: 2;
+    padding: 42px 44px;
+}
+
+.logo {
+    font-size: 44px;
+    font-weight: 900;
+    letter-spacing: -1px;
+    color: #111827;
+    margin-bottom: 18px;
+}
+
+.logo span {
+    color: #ff5722;
+}
+
+.subtitle {
+    font-size: 18px;
+    font-weight: 800;
+    color: #111827;
+}
+
+.subtitle span {
+    color: #ff5722;
+}
+</style>
+
+<div class="hero-box">
+    <div id="particles-js"></div>
+
+    <div class="hero-content">
+        <div class="logo">Kash<span>Map</span></div>
+        <div class="subtitle">
+            Break Down <span>WebFOCUS</span> Complexity for Faster <span>Power BI</span> Migration
+        </div>
     </div>
-    """,
-    unsafe_allow_html=True,
-)
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/particles.js@2.0.0/particles.min.js"></script>
+
+<script>
+particlesJS("particles-js", {
+  "particles": {
+    "number": {
+      "value": 30,
+      "density": {
+        "enable": true,
+        "value_area": 900
+      }
+    },
+    "color": {
+      "value": "#ff6b35"
+    },
+    "shape": {
+      "type": "circle"
+    },
+    "opacity": {
+      "value": 0.18,
+      "random": true
+    },
+    "size": {
+      "value": 3,
+      "random": true
+    },
+    "line_linked": {
+      "enable": true,
+      "distance": 190,
+      "color": "#ff6b35",
+      "opacity": 0.18,
+      "width": 1.1
+    },
+    "move": {
+      "enable": true,
+      "speed": 0.8,
+      "direction": "none",
+      "random": false,
+      "straight": false,
+      "out_mode": "out"
+    }
+  },
+  "interactivity": {
+    "events": {
+      "onhover": {
+        "enable": true,
+        "mode": "repulse"
+      },
+      "onclick": {
+        "enable": false
+      },
+      "resize": true
+    },
+    "modes": {
+      "repulse": {
+        "distance": 110,
+        "duration": 0.4
+      }
+    }
+  },
+  "retina_detect": true
+});
+</script>
+"""
+
+components.html(hero_html, height=220)
 
 with st.expander("How to use KashMap", expanded=True):
     st.markdown(
@@ -4694,6 +4860,7 @@ if analysis_result:
                 duplicate_df = filter_report_df(display_tables['duplicates'], selected_name, selected_path)
                 drilldown_df = filter_report_df(display_tables['drilldowns'], selected_name, selected_path)
 
+                st.markdown('<div class="inspector-panel">', unsafe_allow_html=True)
                 st.subheader(f"Report Inspector: {selected_name}")
 
                 r1, r2, r3, r4, r5 = st.columns(5)
@@ -4715,28 +4882,46 @@ if analysis_result:
                 ])
 
                 with report_tabs[0]:
+                    st.markdown('<div class="tab-panel">', unsafe_allow_html=True)
                     render_start_here(report_row, source_df, lineage_df, join_df, final_df)
+                    st.markdown('</div>', unsafe_allow_html=True)
 
                 with report_tabs[1]:
+                    st.markdown('<div class="tab-panel">', unsafe_allow_html=True)
                     render_source_output_flow(report_row, source_df, lineage_df, join_df, final_df)
+                    st.markdown('</div>', unsafe_allow_html=True)
 
                 with report_tabs[2]:
+                    st.markdown('<div class="tab-panel">', unsafe_allow_html=True)
                     render_sources_hold_combined(source_df, lineage_df, report_row)
+                    st.markdown('</div>', unsafe_allow_html=True)
 
                 with report_tabs[3]:
+                    st.markdown('<div class="tab-panel">', unsafe_allow_html=True)
                     render_joins_filters_combined(join_df, filter_df, report_row)
+                    st.markdown('</div>', unsafe_allow_html=True)
 
                 with report_tabs[4]:
+                    st.markdown('<div class="tab-panel">', unsafe_allow_html=True)
                     render_calculations_mappings_inspector(formula_df, mapping_df)
+                    st.markdown('</div>', unsafe_allow_html=True)
 
                 with report_tabs[5]:
+                    st.markdown('<div class="tab-panel">', unsafe_allow_html=True)
                     render_output_drilldowns_combined(report_row, final_df, drilldown_df, lineage_df)
+                    st.markdown('</div>', unsafe_allow_html=True)
 
                 with report_tabs[6]:
+                    st.markdown('<div class="tab-panel">', unsafe_allow_html=True)
                     render_power_bi_build_plan(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df, drilldown_df)
+                    st.markdown('</div>', unsafe_allow_html=True)
 
                 with report_tabs[7]:
+                    st.markdown('<div class="tab-panel">', unsafe_allow_html=True)
                     render_validation_checklist(report_row, join_df, final_df, drilldown_df)
+                    st.markdown('</div>', unsafe_allow_html=True)
+
+                st.markdown('</div>', unsafe_allow_html=True)
 
         if errors:
             st.warning(f"{len(errors)} file(s) had errors.")
