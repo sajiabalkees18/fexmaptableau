@@ -2924,14 +2924,14 @@ st.markdown(
     border-collapse: collapse;
     font-size: 0.9rem;
 }
-
 .kash-table thead th {
-    background: #1F2937;
-    color: #FFFFFF;
+    background: #F3F4F6;
+    color: #374151;
     font-weight: 800;
     text-align: left;
     padding: 12px 14px;
-    border-right: 1px solid #374151;
+    border-right: 1px solid #E5E7EB;
+    border-bottom: 1px solid #D0D5DD;
     white-space: nowrap;
 }
 
