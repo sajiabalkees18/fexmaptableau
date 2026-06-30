@@ -42,20 +42,20 @@ BORDER = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
 WRAP_TOP = Alignment(wrap_text=True, vertical='top')
 
 COLORS = {
-    'header': ('FF5A1F', 'FFFFFF'),
-    'source': ('FFF0E8', '2A2A2A'),
-    'define': ('FFE0D1', '2A2A2A'),
-    'compute': ('FFD0B8', '2A2A2A'),
-    'by_real': ('FFF7F2', '2A2A2A'),
-    'by_calc': ('FFE8DC', '2A2A2A'),
-    'grp_a': ('FF5A1F', 'FFFFFF'),
-    'grp_b': ('2A2A2A', 'FFFFFF'),
-    'grp_c': ('FFD0B8', '8A2E0F'),
-    'grp_d': ('FFF0E8', '2A2A2A'),
-    'unique': ('F5F5F5', '555555'),
-    'unparsed': ('EDEDED', '9A9A9A'),
-    's2_yes': ('FF5A1F', 'FFFFFF'),
-    's2_no': ('F5F5F5', '555555'),
+    'header': ('1F4E79', 'FFFFFF'),
+    'source': ('DDEBF7', '000000'),
+    'define': ('E2EFDA', '000000'),
+    'compute': ('FFF2CC', '000000'),
+    'by_real': ('EBF3FB', '000000'),
+    'by_calc': ('F4ECFA', '000000'),
+    'grp_a': ('FFE699', '7B5B00'),
+    'grp_b': ('C6EFCE', '276221'),
+    'grp_c': ('DAEEF3', '17375E'),
+    'grp_d': ('F2DCDB', '833C00'),
+    'unique': ('F2F2F2', '7F7F7F'),
+    'unparsed': ('EDEDED', 'AAAAAA'),
+    's2_yes': ('FFE699', '7B5B00'),
+    's2_no': ('F2F2F2', '7F7F7F'),
 }
 
 GROUP_COLOR_CYCLE = ['grp_a', 'grp_b', 'grp_c', 'grp_d']
@@ -2807,109 +2807,52 @@ st.markdown(
     """
     <style>
     :root {
-        --kash-bg: #FFFFFF;
+        --kash-bg: #F6F4EF;
         --kash-card: #FFFFFF;
-        --kash-black: #050505;
-        --kash-charcoal: #2A2A2A;
-        --kash-deep: #050505;
-        --kash-orange: #FF5A1F;
-        --kash-orange-dark: #E94B13;
-        --kash-orange-soft: #FFF0E8;
+        --kash-navy: #102A43;
+        --kash-deep: #0B1F33;
+        --kash-blue: #2F80ED;
+        --kash-blue-soft: #EAF2FF;
+        --kash-gold: #C9A227;
         --kash-green: #2E7D32;
+        --kash-orange: #D97706;
         --kash-red: #B42318;
-        --kash-border: #F0D7CC;
-        --kash-muted: #5F5F5F;
+        --kash-border: #E3E7ED;
+        --kash-muted: #64748B;
     }
     .stApp {
         background: var(--kash-bg);
-        color: var(--kash-charcoal);
     }
     .main .block-container {
-        padding-top: 0.9rem;
+        padding-top: 1.4rem;
         padding-bottom: 3rem;
         max-width: 1480px;
     }
     .kash-hero {
-        position: relative;
-        overflow: hidden;
-        min-height: 280px;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        text-align: center;
-        border: 1px solid rgba(255, 90, 31, 0.16);
-        background:
-            linear-gradient(16deg, transparent 0 44%, rgba(255, 90, 31, 0.22) 44.35%, transparent 44.8%) 0 0 / 430px 230px,
-            linear-gradient(154deg, transparent 0 51%, rgba(255, 90, 31, 0.18) 51.35%, transparent 51.8%) 0 0 / 510px 260px,
-            linear-gradient(102deg, transparent 0 58%, rgba(255, 90, 31, 0.16) 58.35%, transparent 58.8%) 0 0 / 360px 220px,
-            radial-gradient(circle at 8% 34%, rgba(5, 5, 5, 0.86) 0 2px, transparent 2.8px),
-            radial-gradient(circle at 22% 12%, rgba(255, 90, 31, 0.55) 0 2px, transparent 3px),
-            radial-gradient(circle at 38% 67%, rgba(5, 5, 5, 0.78) 0 2px, transparent 2.8px),
-            radial-gradient(circle at 58% 22%, rgba(255, 90, 31, 0.48) 0 2px, transparent 3px),
-            radial-gradient(circle at 77% 62%, rgba(5, 5, 5, 0.76) 0 2px, transparent 2.8px),
-            radial-gradient(circle at 92% 28%, rgba(255, 90, 31, 0.5) 0 2px, transparent 3px),
-            #FFFFFF;
+        border: 1px solid rgba(201, 162, 39, 0.28);
+        background: linear-gradient(135deg, #0B1F33 0%, #102A43 62%, #1F4E79 100%);
         border-radius: 8px;
-        padding: 44px 42px;
-        margin-bottom: 18px;
-        box-shadow: 0 18px 46px rgba(255, 90, 31, 0.07);
-    }
-    .kash-hero::before,
-    .kash-hero::after {
-        content: "";
-        position: absolute;
-        pointer-events: none;
-    }
-    .kash-hero::before {
-        inset: 0;
-        background:
-            linear-gradient(26deg, transparent 0 49.7%, rgba(255, 90, 31, 0.18) 50%, transparent 50.3%) 0 0 / 720px 320px,
-            linear-gradient(145deg, transparent 0 49.7%, rgba(255, 90, 31, 0.14) 50%, transparent 50.3%) 0 0 / 640px 300px;
-        opacity: 0.9;
-    }
-    .kash-hero::after {
-        left: 50%;
-        bottom: 34px;
-        width: 112px;
-        height: 1px;
-        background: var(--kash-orange);
-        transform: translateX(-50%);
-    }
-    .kash-hero-content {
-        position: relative;
-        z-index: 1;
-        max-width: 1180px;
-    }
-    .kash-kicker {
-        color: var(--kash-orange);
-        font-size: 0.82rem;
-        font-weight: 900;
-        letter-spacing: 0;
-        margin-bottom: 12px;
-        text-transform: uppercase;
+        padding: 30px 34px;
+        margin-bottom: 20px;
+        box-shadow: 0 18px 44px rgba(15, 23, 42, 0.16);
     }
     .kash-title {
-        font-size: clamp(3rem, 6.8vw, 5.9rem);
-        line-height: 0.95;
+        font-size: 2.8rem;
         font-weight: 900;
-        color: var(--kash-black);
+        color: var(--kash-gold);
         margin: 0;
         letter-spacing: 0;
-        text-transform: uppercase;
-    }
-    .kash-title .accent {
-        color: var(--kash-orange);
     }
     .kash-subtitle {
-        font-size: 1.08rem;
+        font-size: 1.15rem;
         font-weight: 700;
-        color: var(--kash-charcoal);
-        margin: 18px auto 0 auto;
-        max-width: 760px;
+        color: #F8FAFC;
+        margin-top: 8px;
+        max-width: 980px;
         line-height: 1.55;
     }
     .section-label {
-        color: var(--kash-black);
+        color: var(--kash-navy);
         font-size: 1.2rem;
         font-weight: 800;
         margin: 18px 0 8px 0;
@@ -2919,7 +2862,7 @@ st.markdown(
         border: 1px solid var(--kash-border);
         border-radius: 8px;
         padding: 14px 16px;
-        box-shadow: 0 8px 22px rgba(255, 90, 31, 0.06);
+        box-shadow: 0 8px 24px rgba(15, 23, 42, 0.055);
     }
     .wizard-card {
         background: var(--kash-card);
@@ -2927,15 +2870,15 @@ st.markdown(
         border-radius: 8px;
         padding: 22px;
         margin-bottom: 16px;
-        box-shadow: 0 8px 22px rgba(255, 90, 31, 0.06);
+        box-shadow: 0 8px 24px rgba(15, 23, 42, 0.06);
     }
     .wizard-card h3 {
-        color: var(--kash-black);
+        color: var(--kash-navy);
         font-size: 1.15rem;
         margin: 0 0 10px 0;
     }
     .wizard-card p {
-        color: var(--kash-charcoal);
+        color: #334155;
         line-height: 1.45;
         margin: 4px 0 10px 0;
     }
@@ -2943,51 +2886,51 @@ st.markdown(
         display: inline-block;
         padding: 5px 10px;
         border-radius: 999px;
-        background-color: var(--kash-orange-soft);
-        color: var(--kash-black);
+        background-color: var(--kash-blue-soft);
+        color: var(--kash-navy);
         font-size: 0.78rem;
         font-weight: 700;
         margin-right: 6px;
         margin-bottom: 6px;
     }
     .badge-high {
-        background-color: var(--kash-black);
+        background-color: var(--kash-navy);
         color: #FFFFFF;
     }
     .badge-medium {
-        background-color: #FFE0D1;
-        color: #8A2E0F;
+        background-color: #FEF3C7;
+        color: #92400E;
     }
     .badge-low {
-        background-color: #F5F5F5;
-        color: #4A4A4A;
+        background-color: #DCFCE7;
+        color: #166534;
     }
     .badge-sql {
-        background-color: var(--kash-black);
+        background-color: var(--kash-navy);
         color: #FFFFFF;
     }
     .badge-pq {
-        background-color: var(--kash-orange-soft);
-        color: var(--kash-orange-dark);
+        background-color: var(--kash-blue-soft);
+        color: #0B4DB3;
     }
     .badge-dax {
-        background-color: #FFE8DC;
-        color: #8A2E0F;
+        background-color: #F3E8FF;
+        color: #6B21A8;
     }
     .badge-visual {
-        background-color: #FFD0B8;
-        color: #8A2E0F;
+        background-color: #FFF7D6;
+        color: #7A5C00;
     }
     .badge-review {
-        background-color: #FFE0D1;
-        color: #8A2E0F;
+        background-color: #FEF3C7;
+        color: #92400E;
     }
     .badge-error {
         background-color: #FEE2E2;
         color: var(--kash-red);
     }
     .step-title {
-        color: var(--kash-black);
+        color: var(--kash-navy);
         font-weight: 800;
         margin-bottom: 4px;
     }
@@ -2996,12 +2939,12 @@ st.markdown(
         border: 1px solid var(--kash-border);
         border-radius: 8px;
         padding: 20px;
-        box-shadow: 0 8px 22px rgba(255, 90, 31, 0.055);
+        box-shadow: 0 8px 24px rgba(15, 23, 42, 0.055);
         margin-bottom: 14px;
     }
     .report-card {
         min-height: 168px;
-        border-top: 4px solid var(--kash-orange);
+        border-top: 4px solid var(--kash-gold);
     }
     .report-title {
         color: var(--kash-deep);
@@ -3024,19 +2967,16 @@ st.markdown(
         margin-right: 6px;
         margin-bottom: 6px;
     }
-    .pill-sql { background: var(--kash-black); color: #FFFFFF; }
-    .pill-pq { background: var(--kash-orange-soft); color: var(--kash-orange-dark); }
-    .pill-review { background: #FFE0D1; color: #8A2E0F; }
-    .pill-ok { background: #F5F5F5; color: #4A4A4A; }
+    .pill-sql { background: var(--kash-navy); color: #FFFFFF; }
+    .pill-pq { background: var(--kash-blue-soft); color: var(--kash-blue); }
+    .pill-review { background: #FEF3C7; color: #92400E; }
+    .pill-ok { background: #DCFCE7; color: #166534; }
     .report-header {
-        background:
-            linear-gradient(116deg, rgba(255, 90, 31, 0.13) 1px, transparent 1px) 0 0 / 92px 74px,
-            linear-gradient(24deg, rgba(255, 90, 31, 0.1) 1px, transparent 1px) 0 0 / 124px 86px,
-            #FFFFFF;
+        background: linear-gradient(135deg, #FFFFFF 0%, #F8FAFC 70%, #FFF7D6 100%);
         border: 1px solid var(--kash-border);
         border-radius: 8px;
         padding: 22px 24px;
-        box-shadow: 0 10px 26px rgba(255, 90, 31, 0.06);
+        box-shadow: 0 10px 28px rgba(15, 23, 42, 0.06);
         margin: 12px 0 16px 0;
     }
     .report-header h2 {
@@ -3046,7 +2986,7 @@ st.markdown(
         letter-spacing: 0;
     }
     .report-header p {
-        color: var(--kash-charcoal);
+        color: #334155;
         margin: 0 0 12px 0;
         line-height: 1.45;
     }
@@ -3055,7 +2995,7 @@ st.markdown(
         border: 1px solid var(--kash-border);
         border-radius: 8px;
         padding: 16px;
-        box-shadow: 0 8px 20px rgba(255, 90, 31, 0.05);
+        box-shadow: 0 8px 20px rgba(15, 23, 42, 0.045);
     }
     div[data-testid="stTabs"] button {
         color: var(--kash-deep);
@@ -3064,33 +3004,22 @@ st.markdown(
         padding-right: 18px;
     }
     div[data-testid="stTabs"] button[aria-selected="true"] {
-        color: var(--kash-orange);
-        border-bottom-color: var(--kash-orange);
+        color: var(--kash-navy);
+        border-bottom-color: var(--kash-gold);
     }
     div[data-baseweb="tab-highlight"] {
-        background-color: var(--kash-orange);
+        background-color: var(--kash-gold);
         height: 3px;
     }
     .stButton > button, .stDownloadButton > button {
         border-radius: 8px;
-        border: 1px solid var(--kash-orange);
+        border: 1px solid var(--kash-border);
         font-weight: 800;
-        color: var(--kash-black);
-        background: #FFFFFF;
     }
     .stButton > button[kind="primary"] {
-        background: var(--kash-black);
-        border-color: var(--kash-black);
+        background: var(--kash-navy);
+        border-color: var(--kash-navy);
         color: white;
-    }
-    .stButton > button:hover, .stDownloadButton > button:hover {
-        border-color: var(--kash-orange-dark);
-        color: var(--kash-orange-dark);
-    }
-    .stButton > button[kind="primary"]:hover {
-        background: var(--kash-orange);
-        border-color: var(--kash-orange);
-        color: #FFFFFF;
     }
     @media (max-width: 700px) {
         .kash-title {
