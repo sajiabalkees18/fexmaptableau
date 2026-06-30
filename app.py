@@ -3536,23 +3536,22 @@ def show_download_button(output_stream, file_name, key):
         use_container_width=True,
     )
 
-
 def show_table_or_info(df, message, large=False, height=None):
     if df is None or df.empty:
         st.info(message)
         return
 
-    # Large tables stay as scrollable Streamlit dataframes
-    if large or len(df) > 30:
+    if large or len(df) > 25:
+        auto_height = height or min(420, max(180, 38 * (len(df) + 1)))
+
         st.dataframe(
             df,
             use_container_width=True,
             hide_index=True,
-            height=height,
+            height=auto_height,
         )
         return
 
-    # Small decision tables become polished HTML tables
     html = df.to_html(
         index=False,
         escape=True,
@@ -3568,7 +3567,7 @@ def show_table_or_info(df, message, large=False, height=None):
         """,
         unsafe_allow_html=True,
     )
-
+    
 def filter_report_df(df, fex_name, file_path):
     if df is None or df.empty:
         return pd.DataFrame()
