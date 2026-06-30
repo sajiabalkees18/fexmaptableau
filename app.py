@@ -2911,11 +2911,11 @@ st.markdown(
 }
 
 .kash-table-wrap {
-    border: 1px solid #D0D5DD;
+    border: 1px solid #D9DEE7;
     border-radius: 14px;
     overflow: hidden;
     margin: 14px 0 22px 0;
-    box-shadow: 0 4px 14px rgba(16, 24, 40, 0.08);
+    box-shadow: 0 8px 24px rgba(17, 24, 39, 0.08);
     background: #FFFFFF;
 }
 
@@ -2925,14 +2925,15 @@ st.markdown(
     font-size: 0.9rem;
 }
 .kash-table thead th {
-    background: #F3F4F6;
-    color: #374151;
+    background: linear-gradient(180deg, #2B2B2B 0%, #1F2933 100%);
+    color: #FFFFFF;
     font-weight: 800;
     text-align: left;
-    padding: 12px 14px;
-    border-right: 1px solid #E5E7EB;
-    border-bottom: 1px solid #D0D5DD;
+    padding: 13px 15px;
+    border-right: 1px solid rgba(255, 255, 255, 0.12);
+    border-bottom: 3px solid #FF5A1F;
     white-space: nowrap;
+    letter-spacing: 0.01em;
 }
 
 .kash-table thead th:last-child {
@@ -2940,10 +2941,10 @@ st.markdown(
 }
 
 .kash-table tbody td {
-    padding: 11px 14px;
-    border-bottom: 1px solid #E5E7EB;
-    border-right: 1px solid #EEF0F3;
-    color: #1F2937;
+    padding: 12px 15px;
+    border-bottom: 1px solid #E8ECF2;
+    border-right: 1px solid #EEF1F5;
+    color: #1F2933;
     vertical-align: top;
 }
 
@@ -2952,11 +2953,11 @@ st.markdown(
 }
 
 .kash-table tbody tr:nth-child(even) {
-    background: #F8FAFC;
+    background: #FAFBFC;
 }
 
 .kash-table tbody tr:hover {
-    background: #FFF7ED;
+    background: #FFF4EC;
 }
 
 .kash-table tbody tr:last-child td {
