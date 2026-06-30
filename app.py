@@ -3536,22 +3536,22 @@ def show_download_button(output_stream, file_name, key):
         use_container_width=True,
     )
 
-def show_table_or_info(df, message, large=False, height=None):
+def show_table_or_info(df, message, large=False, height="content"):
     if df is None or df.empty:
         st.info(message)
         return
 
+    # Raw / large tables stay as normal Streamlit tables
     if large or len(df) > 25:
-        auto_height = height or min(420, max(180, 38 * (len(df) + 1)))
-
         st.dataframe(
             df,
             use_container_width=True,
             hide_index=True,
-            height=auto_height,
+            height=height,
         )
         return
 
+    # Small summary tables become styled HTML tables
     html = df.to_html(
         index=False,
         escape=True,
@@ -3567,7 +3567,7 @@ def show_table_or_info(df, message, large=False, height=None):
         """,
         unsafe_allow_html=True,
     )
-    
+
 def filter_report_df(df, fex_name, file_path):
     if df is None or df.empty:
         return pd.DataFrame()
@@ -4812,7 +4812,6 @@ def render_sources_hold_combined(source_df, lineage_df, report_row):
     source_df[cols] if source_df is not None and not source_df.empty else source_df,
     "No source evidence found.",
     large=True,
-    height=420,
 )
     st.subheader("HOLD / Temporary Datasets")
     render_hold_lineage_inspector(lineage_df, report_row)
@@ -4827,7 +4826,6 @@ def render_joins_filters_combined(join_df, filter_df, report_row):
     join_df[cols] if join_df is not None and not join_df.empty else join_df,
     "No JOIN/MATCH statements found.",
     large=True,
-    height=420,
 )
     st.subheader("Filters / Parameters")
     render_filters_parameters_inspector(filter_df)
@@ -4837,7 +4835,6 @@ def render_joins_filters_combined(join_df, filter_df, report_row):
     filter_df[cols] if filter_df is not None and not filter_df.empty else filter_df,
     "No filter expressions found.",
     large=True,
-    height=420,
 )
 
 
