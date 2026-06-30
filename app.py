@@ -2825,56 +2825,87 @@ st.markdown(
         color: var(--kash-charcoal);
     }
     .main .block-container {
-        padding-top: 1.4rem;
+        padding-top: 0.9rem;
         padding-bottom: 3rem;
         max-width: 1480px;
     }
     .kash-hero {
         position: relative;
         overflow: hidden;
-        border: 1px solid rgba(255, 90, 31, 0.24);
+        min-height: 280px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        border: 1px solid rgba(255, 90, 31, 0.16);
         background:
-            linear-gradient(110deg, rgba(255, 90, 31, 0.18) 1px, transparent 1px) 0 0 / 86px 68px,
-            linear-gradient(27deg, rgba(255, 90, 31, 0.13) 1px, transparent 1px) 0 0 / 112px 84px,
-            radial-gradient(circle at 18% 24%, rgba(255, 90, 31, 0.12) 0 2px, transparent 3px),
-            radial-gradient(circle at 78% 36%, rgba(5, 5, 5, 0.2) 0 2px, transparent 3px),
+            linear-gradient(16deg, transparent 0 44%, rgba(255, 90, 31, 0.22) 44.35%, transparent 44.8%) 0 0 / 430px 230px,
+            linear-gradient(154deg, transparent 0 51%, rgba(255, 90, 31, 0.18) 51.35%, transparent 51.8%) 0 0 / 510px 260px,
+            linear-gradient(102deg, transparent 0 58%, rgba(255, 90, 31, 0.16) 58.35%, transparent 58.8%) 0 0 / 360px 220px,
+            radial-gradient(circle at 8% 34%, rgba(5, 5, 5, 0.86) 0 2px, transparent 2.8px),
+            radial-gradient(circle at 22% 12%, rgba(255, 90, 31, 0.55) 0 2px, transparent 3px),
+            radial-gradient(circle at 38% 67%, rgba(5, 5, 5, 0.78) 0 2px, transparent 2.8px),
+            radial-gradient(circle at 58% 22%, rgba(255, 90, 31, 0.48) 0 2px, transparent 3px),
+            radial-gradient(circle at 77% 62%, rgba(5, 5, 5, 0.76) 0 2px, transparent 2.8px),
+            radial-gradient(circle at 92% 28%, rgba(255, 90, 31, 0.5) 0 2px, transparent 3px),
             #FFFFFF;
         border-radius: 8px;
-        padding: 30px 34px;
-        margin-bottom: 20px;
-        box-shadow: 0 18px 42px rgba(255, 90, 31, 0.09);
+        padding: 44px 42px;
+        margin-bottom: 18px;
+        box-shadow: 0 18px 46px rgba(255, 90, 31, 0.07);
     }
     .kash-hero::before,
     .kash-hero::after {
         content: "";
         position: absolute;
-        inset: auto -4% 20% auto;
-        width: 42%;
-        height: 1px;
-        background: var(--kash-orange-line);
-        transform: rotate(-14deg);
+        pointer-events: none;
+    }
+    .kash-hero::before {
+        inset: 0;
+        background:
+            linear-gradient(26deg, transparent 0 49.7%, rgba(255, 90, 31, 0.18) 50%, transparent 50.3%) 0 0 / 720px 320px,
+            linear-gradient(145deg, transparent 0 49.7%, rgba(255, 90, 31, 0.14) 50%, transparent 50.3%) 0 0 / 640px 300px;
+        opacity: 0.9;
     }
     .kash-hero::after {
-        inset: 28% auto auto -6%;
-        width: 38%;
-        transform: rotate(16deg);
+        left: 50%;
+        bottom: 34px;
+        width: 112px;
+        height: 1px;
+        background: var(--kash-orange);
+        transform: translateX(-50%);
+    }
+    .kash-hero-content {
+        position: relative;
+        z-index: 1;
+        max-width: 1180px;
+    }
+    .kash-kicker {
+        color: var(--kash-orange);
+        font-size: 0.82rem;
+        font-weight: 900;
+        letter-spacing: 0;
+        margin-bottom: 12px;
+        text-transform: uppercase;
     }
     .kash-title {
-        font-size: 2.8rem;
+        font-size: clamp(3rem, 6.8vw, 5.9rem);
+        line-height: 0.95;
         font-weight: 900;
         color: var(--kash-black);
         margin: 0;
         letter-spacing: 0;
+        text-transform: uppercase;
     }
     .kash-title .accent {
         color: var(--kash-orange);
     }
     .kash-subtitle {
-        font-size: 1.15rem;
+        font-size: 1.08rem;
         font-weight: 700;
         color: var(--kash-charcoal);
-        margin-top: 8px;
-        max-width: 980px;
+        margin: 18px auto 0 auto;
+        max-width: 760px;
         line-height: 1.55;
     }
     .section-label {
@@ -3077,8 +3108,11 @@ st.markdown(
 st.markdown(
     """
     <div class="kash-hero">
-      <div class="kash-title">Kash<span class="accent">Map</span></div>
-      <div class="kash-subtitle">WebFOCUS to Power BI Migration Helper</div>
+      <div class="kash-hero-content">
+        <div class="kash-kicker">KashMap Migration Workspace</div>
+        <div class="kash-title">Break Down <span class="accent">WebFOCUS</span><br>Complexity</div>
+        <div class="kash-subtitle">Transform legacy FEX reports into clear Power BI build plans with source, join, filter, formula, and duplicate analysis.</div>
+      </div>
     </div>
     """,
     unsafe_allow_html=True,
