@@ -3543,7 +3543,7 @@ def show_table_or_info(df, message, large=False, height=360):
         return
 
     # Large tables stay as scrollable Streamlit dataframes
-    if large or len(df) > 15:
+    if large or len(df) > 30:
         st.dataframe(
             df,
             use_container_width=True,
