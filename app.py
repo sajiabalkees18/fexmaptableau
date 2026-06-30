@@ -94,30 +94,26 @@ FINAL_SUMMARY_WIDTHS = [48, 38]
 
 FILTER_PARAM_HEADERS = [
     'File Path', 'File Name', 'Filter Type', 'Expression', 'Parameter',
-    'Fields Used', 'Power BI Guidance', 'Suggested Power BI Type',
-    'Suggested Power BI Expression / Action', 'LLM Notes', 'Needs Manual Review',
-    'Review Reason', 'Confidence',
+    'Fields Used', 'Power BI Guidance',
 ]
-FILTER_PARAM_WIDTHS = [42, 30, 16, 80, 35, 40, 55, 24, 80, 70, 20, 60, 16]
+
+FILTER_PARAM_WIDTHS = [42, 30, 16, 80, 35, 40, 55]
 
 FORMULA_MAPPING_HEADERS = [
     'File Path', 'File Name', 'Formula Source', 'Field Name',
-    'Result Datatype', 'Formula Type', 'Raw WebFOCUS Formula', 'Raw Columns Used',
-    'Parameters', 'Suggested Power BI Type',
-    'Suggested Power BI Expression / Action', 'Needs Manual Review',
-    'Review Reason', 'Confidence',
+    'Result Datatype', 'Formula Type', 'Raw WebFOCUS Formula',
+    'Raw Columns Used', 'Parameters',
 ]
-FORMULA_MAPPING_WIDTHS = [42, 30, 18, 28, 18, 22, 80, 40, 35, 24, 90, 20, 70, 16]
+
+FORMULA_MAPPING_WIDTHS = [42, 30, 18, 28, 18, 22, 80, 40, 35]
 
 JOIN_MATCH_HEADERS = [
     'File Path', 'File Name', 'Mapping Type', 'From Table', 'From Key',
     'To Table', 'To Key', 'WebFOCUS Join Mode',
     'Output HOLD', 'Raw WebFOCUS Statement',
-    'Suggested Power BI Action', 'Needs Manual Review',
-    'Review Reason', 'Confidence',
 ]
-JOIN_MATCH_WIDTHS = [42, 30, 18, 28, 32, 28, 32, 24, 24, 90, 95, 20, 70, 16]
 
+JOIN_MATCH_WIDTHS = [42, 30, 18, 28, 32, 28, 32, 24, 24, 90]
 
 def _fill(bg):
     return PatternFill('solid', start_color=bg)
@@ -2259,20 +2255,14 @@ def write_filter_parameter_sheet(ws, parsed_results):
 
         for item in parsed['filter_parameter_mapping']:
             vals = [
-                folder,
-                fex_name,
-                item['type'],
-                item['expression'],
-                ', '.join(item['parameters']),
-                ', '.join(item['fields']),
-                item['power_bi'],
-                item.get('suggested_power_bi_type', ''),
-                item.get('suggested_power_bi_expression_action', ''),
-                item.get('llm_notes', ''),
-                item.get('needs_manual_review', ''),
-                item.get('review_reason', ''),
-                item.get('confidence', ''),
-            ]
+    folder,
+    fex_name,
+    item['type'],
+    item['expression'],
+    ', '.join(item['parameters']),
+    ', '.join(item['fields']),
+    item['power_bi'],
+]
 
             for col, val in enumerate(vals, 1):
                 _write_cell(ws, row, col, val, 'FFFFFF', '000000')
@@ -2290,21 +2280,16 @@ def write_formula_mapping_sheet(ws, parsed_results):
 
         for item in parsed['formula_mapping']:
             vals = [
-                folder,
-                fex_name,
-                item['formula_source'],
-                item['field'],
-                item['format'],
-                item['formula_type'],
-                item['formula'],
-                ', '.join(item['raw_fields']),
-                ', '.join(item['parameters']),
-                item.get('suggested_power_bi_type', ''),
-                item.get('suggested_power_bi_expression_action', ''),
-                item.get('needs_manual_review', ''),
-                item.get('review_reason', ''),
-                item.get('confidence', ''),
-            ]
+    folder,
+    fex_name,
+    item['formula_source'],
+    item['field'],
+    item['format'],
+    item['formula_type'],
+    item['formula'],
+    ', '.join(item['raw_fields']),
+    ', '.join(item['parameters']),
+]
 
             for col, val in enumerate(vals, 1):
                 _write_cell(ws, row, col, val, 'FFFFFF', '000000')
@@ -2356,10 +2341,6 @@ def write_join_match_sheet(ws, parsed_results):
                 item['join_type'],
                 item['output_hold'],
                 item['raw_statement'],
-                item.get('suggested_power_bi_expression_action', ''),
-                item.get('needs_manual_review', ''),
-                item.get('review_reason', ''),
-                item.get('confidence', ''),
             ]
 
             for col, val in enumerate(vals, 1):
@@ -2767,9 +2748,15 @@ def build_output_workbook_cloud_safe(fex_items, allowed_program_names, matched_p
         ('All Unique Tables Used', 'Table Name'),
     ]
     for row_values in summary_rows:
+      if row_values == ('', ''):
+          _append_row_values(ws_summary, row_values)
+      elif row_values == ('All Unique Tables Used', 'Table Name'):
+          _append_row_values(ws_summary, row_values, bg='FFE7D6', fg='7A2E0E', bold=True)
+      else:
         _append_row_values(ws_summary, row_values)
+
     for idx, table_name in enumerate(sorted(unique_tables), start=1):
-        _append_row_values(ws_summary, [idx, table_name])
+      _append_row_values(ws_summary, [idx, table_name])
     progress.progress(0.98)
 
     status.text("Saving Excel workbook...")
