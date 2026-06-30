@@ -3,6 +3,7 @@ import re
 import json
 import zipfile
 from io import BytesIO
+from html import escape
 from pathlib import Path
 from collections import Counter, defaultdict
 
@@ -2807,18 +2808,19 @@ st.markdown(
     """
     <style>
     :root {
-        --kash-bg: #F6F4EF;
+        --kash-bg: #FFFDF8;
         --kash-card: #FFFFFF;
-        --kash-navy: #102A43;
-        --kash-deep: #0B1F33;
-        --kash-blue: #2F80ED;
+        --kash-navy: #14213D;
+        --kash-deep: #101828;
+        --kash-blue: #2563EB;
         --kash-blue-soft: #EAF2FF;
-        --kash-gold: #C9A227;
+        --kash-gold: #F26722;
         --kash-green: #2E7D32;
-        --kash-orange: #D97706;
+        --kash-orange: #F26722;
+        --kash-orange-soft: #FFF1E7;
         --kash-red: #B42318;
-        --kash-border: #E3E7ED;
-        --kash-muted: #64748B;
+        --kash-border: #E7E2D8;
+        --kash-muted: #667085;
     }
     .stApp {
         background: var(--kash-bg);
@@ -2829,24 +2831,41 @@ st.markdown(
         max-width: 1480px;
     }
     .kash-hero {
-        border: 1px solid rgba(201, 162, 39, 0.28);
-        background: linear-gradient(135deg, #0B1F33 0%, #102A43 62%, #1F4E79 100%);
+        position: relative;
+        overflow: hidden;
+        isolation: isolate;
+        border: 1px solid rgba(242, 103, 34, 0.28);
+        background: linear-gradient(135deg, #FFFFFF 0%, #FFF8F0 64%, #FFF1E7 100%);
         border-radius: 8px;
         padding: 30px 34px;
         margin-bottom: 20px;
-        box-shadow: 0 18px 44px rgba(15, 23, 42, 0.16);
+        box-shadow: 0 18px 44px rgba(16, 24, 40, 0.08);
+    }
+    .kash-hero::before {
+        content: "";
+        position: absolute;
+        inset: 0;
+        z-index: -1;
+        opacity: 0.65;
+        background-image:
+            linear-gradient(120deg, rgba(242, 103, 34, 0.18) 1px, transparent 1px),
+            linear-gradient(35deg, rgba(242, 103, 34, 0.11) 1px, transparent 1px),
+            radial-gradient(circle at 78% 24%, rgba(242, 103, 34, 0.34) 0 3px, transparent 4px),
+            radial-gradient(circle at 88% 58%, rgba(242, 103, 34, 0.24) 0 2px, transparent 3px),
+            radial-gradient(circle at 70% 74%, rgba(242, 103, 34, 0.22) 0 2px, transparent 3px);
+        background-size: 98px 98px, 142px 142px, auto, auto, auto;
     }
     .kash-title {
         font-size: 2.8rem;
         font-weight: 900;
-        color: var(--kash-gold);
+        color: var(--kash-orange);
         margin: 0;
         letter-spacing: 0;
     }
     .kash-subtitle {
         font-size: 1.15rem;
         font-weight: 700;
-        color: #F8FAFC;
+        color: var(--kash-deep);
         margin-top: 8px;
         max-width: 980px;
         line-height: 1.55;
@@ -3017,8 +3036,8 @@ st.markdown(
         font-weight: 800;
     }
     .stButton > button[kind="primary"] {
-        background: var(--kash-navy);
-        border-color: var(--kash-navy);
+        background: var(--kash-orange);
+        border-color: var(--kash-orange);
         color: white;
     }
     @media (max-width: 700px) {
@@ -3038,7 +3057,7 @@ st.markdown(
     """
     <div class="kash-hero">
       <div class="kash-title">KashMap</div>
-      <div class="kash-subtitle">WebFOCUS to Power BI Migration Helper</div>
+      <div class="kash-subtitle">Break Down WebFOCUS Complexity for Faster Power BI Migration</div>
     </div>
     """,
     unsafe_allow_html=True,
@@ -3080,40 +3099,16 @@ with ra_col:
         help="Optional. Upload this only if you want to match/filter reports using Resource Analyzer data.",
     )
     output_name = st.text_input("Output file name", value="KashMap_WebFOCUS_Migration_Output.xlsx")
-    ai_usage_mode = st.radio(
-        "AI Usage Mode",
-        ["Minimal", "Off", "Full Assist"],
-        index=0,
-        help="Minimal mode makes zero automatic AI calls. Use AI only later when the user asks for a generated explanation.",
-        horizontal=True,
+    st.caption(
+        "KashMap uses a rule-based inspection engine to analyze WebFOCUS reports "
+        "and recommend the best Power BI build path."
     )
-    use_llm_translation = ai_usage_mode == "Full Assist"
+    ai_usage_mode = "Minimal"
+    use_llm_translation = False
     llm_translate_formulas = False
     llm_translate_filters = False
     llm_max_rows = 200
     llm_model = "gpt-4.1-mini"
-
-    if ai_usage_mode == "Minimal":
-        st.caption("Recommended. Rule-based inspector. Automatic AI calls: 0.")
-    elif ai_usage_mode == "Off":
-        st.caption("AI is off. KashMap will use only rule-based parsing and templates.")
-    else:
-        if get_openai_client() is None:
-            st.warning("OpenAI is not configured. Check .streamlit/secrets.toml and requirements.txt.")
-        else:
-            st.caption("LLM suggestions are migration aids. Review before using in Power BI.")
-
-        llm_model = st.text_input("OpenAI model", value=llm_model)
-        llm_max_rows = st.number_input(
-            "Maximum rows to translate",
-            min_value=1,
-            max_value=5000,
-            value=200,
-            step=25,
-        )
-        llm_translate_formulas = st.checkbox("Formula Mapping", value=True)
-        llm_translate_filters = st.checkbox("Filters & Parameters", value=True)
-        st.caption("JOIN/MATCH is handled automatically with rule-based Power BI guidance.")
 
 llm_options = {
     "enabled": use_llm_translation,
@@ -3231,37 +3226,6 @@ def complexity_label(score):
     return 'Low', 'low'
 
 
-def ai_usage_counts(overview_df, ai_mode):
-    if overview_df is None or overview_df.empty:
-        return 0, 0, 0
-
-    scores = [report_complexity_score(row) for _, row in overview_df.iterrows()]
-
-    if ai_mode == 'Off':
-        ai_reports = 0
-    elif ai_mode == 'Smart':
-        ai_reports = sum(1 for score in scores if score >= 18)
-    else:
-        ai_reports = len(scores)
-
-    return ai_reports, len(scores) - ai_reports, ai_reports
-
-
-def render_ai_usage_summary(overview_df, ai_mode):
-    ai_reports, rule_only_reports, estimated_calls = ai_usage_counts(overview_df, ai_mode)
-    a1, a2, a3, a4 = st.columns(4)
-    a1.metric("AI Mode", ai_mode)
-    a2.metric("Rule-only reports", rule_only_reports)
-    a3.metric("Reports using AI", ai_reports)
-    a4.metric("Estimated AI calls", estimated_calls)
-
-
-def render_minimal_ai_note(ai_mode):
-    st.caption(
-        f"AI Usage: {ai_mode}. Automatic AI calls: 0. AI is available only on demand for unclear summaries or complex syntax."
-    )
-
-
 def estimate_effort_saving(duplicate_counts_map, total_reports):
     if not total_reports:
         return "0%"
@@ -3320,72 +3284,258 @@ def recommend_formula_layer(formula_type):
     return 'Review; likely SQL View or Power Query'
 
 
-def render_start_here(report_row, source_df, lineage_df, join_df, final_df):
-    report = report_row.get('FEX Name', report_row.get('Report', 'Selected report'))
-    sources = source_df['Source Name'].dropna().astype(str).tolist() if not source_df.empty else []
-    source_text = ', '.join(sources[:8]) if sources else report_row.get('Source Tables', 'detected WebFOCUS sources')
-    hold_count = int((lineage_df['Output Role'].astype(str).str.contains('HOLD', case=False, na=False)).sum()) if not lineage_df.empty and 'Output Role' in lineage_df else 0
-    join_count = len(join_df) if join_df is not None else 0
-    final_output = final_df.iloc[0]['Recommended Final Dataset'] if final_df is not None and not final_df.empty else 'final report-ready dataset/table'
-    sql_need = report_row.get('SQL View Need', 'Needs Review')
-    if sql_need == 'Recommended':
-        approach = (
-            "1. Create SQL view for WebFOCUS data preparation. "
-            "2. Connect Power BI to the SQL view. "
-            "3. Use Power Query only for cleanup. "
-            "4. Build the matrix/table visual. "
-            "5. Validate row counts and totals."
-        )
+def maybe_int(value):
+    try:
+        if value is None or str(value).strip() == '':
+            return None
+        return int(float(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def unique_text_values(values):
+    seen = set()
+    result = []
+    for value in values or []:
+        text = str(value or '').strip()
+        if not text or text.lower() in {'nan', 'none'}:
+            continue
+        key = text.upper()
+        if key not in seen:
+            seen.add(key)
+            result.append(text)
+    return result
+
+
+def split_source_text(value):
+    return unique_text_values(str(value or '').replace(';', ',').split(','))
+
+
+def join_natural(items):
+    items = [str(item).strip() for item in items if str(item).strip()]
+    if not items:
+        return ''
+    if len(items) == 1:
+        return items[0]
+    if len(items) == 2:
+        return f"{items[0]} and {items[1]}"
+    return f"{', '.join(items[:-1])}, and {items[-1]}"
+
+
+def source_business_phrase(sources):
+    upper_sources = [source.upper() for source in sources]
+    pieces = []
+
+    if any('LEDGR' in source or 'LEDGER' in source for source in upper_sources):
+        pieces.append('ledger')
+    if any('BUD' in source for source in upper_sources):
+        pieces.append('budget')
+    if any('OPENPO' in source or 'PO' in source for source in upper_sources):
+        pieces.append('open PO')
+
+    if pieces:
+        prefix_parts = []
+        if any('MONTH' in source for source in upper_sources):
+            prefix_parts.append('monthly')
+        if any(source.startswith('AX') for source in upper_sources):
+            prefix_parts.append('AX')
+        prefix = f"{' '.join(prefix_parts)} " if prefix_parts else ''
+        return f"{prefix}{join_natural(pieces)} data"
+
+    if sources:
+        return f"data from {', '.join(sources[:6])}"
+
+    return 'the detected report data'
+
+
+def build_start_here_facts(report_row, source_df, lineage_df, join_df, final_df):
+    report = str(report_row.get('FEX Name', report_row.get('Report', 'Selected report')) or 'Selected report')
+
+    if source_df is not None and not source_df.empty and 'Source Name' in source_df:
+        sources = unique_text_values(source_df['Source Name'].dropna().astype(str).tolist())
     else:
-        approach = (
-            "1. Load the source data in Power Query. "
-            "2. Recreate filters, joins, and row-level calculations. "
-            "3. Build the table/matrix/chart visual. "
-            "4. Validate row counts and totals."
+        sources = split_source_text(report_row.get('Source Tables', ''))
+
+    hold_count = maybe_int(report_row.get('HOLD Lineage Steps'))
+    if hold_count is None:
+        hold_count = (
+            int((lineage_df['Output Role'].astype(str).str.contains('HOLD', case=False, na=False)).sum())
+            if lineage_df is not None and not lineage_df.empty and 'Output Role' in lineage_df
+            else 0
         )
 
-    why_parts = []
-    if len(sources) >= 3:
-        why_parts.append(f"multiple sources ({len(sources)})")
-    if hold_count:
-        why_parts.append(f"{hold_count} HOLD/intermediate step(s)")
-    if join_count:
-        why_parts.append(f"{join_count} JOIN/MATCH operation(s)")
-    why = ', '.join(why_parts) if why_parts else 'the detected logic appears straightforward'
-    duplicate_type = str(report_row.get('Duplicate Type', 'Unique') or 'Unique')
-    duplicate_group = str(report_row.get('Duplicate Group', report_row.get('Duplicate Group ID', '')) or '').strip()
-    duplicate_note = (
-        f"{duplicate_type}. Review this with its duplicate/similar group before rebuilding so Power BI can reuse one build plan where possible."
-        if duplicate_type in {'Exact Duplicate', 'Near Duplicate', 'Same Data Source'}
-        else "Unique. No duplicate build group was detected for this report."
-    )
-    if duplicate_group:
-        duplicate_note += f" Group: {duplicate_group}."
+    join_count = maybe_int(report_row.get('Join / Match Count'))
+    if join_count is None:
+        join_count = len(join_df) if join_df is not None else 0
+
+    final_output = ''
+    if final_df is not None and not final_df.empty and 'Recommended Final Dataset' in final_df:
+        final_output = str(final_df.iloc[0]['Recommended Final Dataset'] or '').strip()
+    if not final_output:
+        final_output = str(report_row.get('Recommended Final Dataset', '') or '').strip()
+    if not final_output:
+        final_output = 'final report-ready dataset/table'
+
+    sql_need = str(report_row.get('SQL View Need', 'Needs Review') or 'Needs Review')
+    recommended_layer = 'SQL View' if sql_need == 'Recommended' else 'Power Query'
+    if sql_need == 'Optional':
+        recommended_layer = 'SQL View or Power Query'
+
+    return {
+        'report': report,
+        'sources': sources,
+        'final_output': final_output,
+        'hold_count': hold_count,
+        'join_count': join_count,
+        'formula_count': maybe_int(report_row.get('Formula Count')) or 0,
+        'filter_count': maybe_int(report_row.get('Filter Count')) or 0,
+        'duplicate_status': str(report_row.get('Duplicate Type', 'Unique') or 'Unique'),
+        'recommended_layer': recommended_layer,
+        'sql_need': sql_need,
+        'complexity': complexity_label(report_complexity_score(report_row))[0],
+    }
+
+
+def fallback_report_summary(facts):
+    purpose_subject = source_business_phrase(facts['sources'])
+    source_count = len(facts['sources'])
+    source_word = 'source' if source_count == 1 else 'sources'
+    hold_word = 'dataset' if facts['hold_count'] == 1 else 'datasets'
+    join_word = 'operation' if facts['join_count'] == 1 else 'operations'
+    duplicate_status = facts['duplicate_status']
+    duplicate_label = duplicate_status[:1].upper() + duplicate_status[1:].lower()
+
+    if duplicate_status in {'Exact Duplicate', 'Near Duplicate', 'Same Data Source'}:
+        duplicate_text = (
+            f"{duplicate_label} — rebuild once and reuse the same Power BI approach "
+            "for this duplicate group."
+        )
+    else:
+        duplicate_text = "Unique — no duplicate build group was detected for this report."
+
+    if facts['recommended_layer'] == 'SQL View':
+        direction = (
+            "Build the preparation logic in a SQL view first, then connect Power BI "
+            "and validate row counts/totals."
+        )
+    elif facts['recommended_layer'] == 'SQL View or Power Query':
+        direction = (
+            "Use a SQL view or Power Query for the preparation logic, then connect Power BI "
+            "and validate row counts/totals."
+        )
+    else:
+        direction = (
+            "Build the preparation logic in Power Query, then create the Power BI report "
+            "and validate row counts/totals."
+        )
+
+    return {
+        'purpose': (
+            f"Prepares {purpose_subject}, then produces the final dataset "
+            f"`{facts['final_output']}`."
+        ),
+        'complexity': (
+            f"{facts['complexity']} — this report uses {source_count} {source_word}, "
+            f"{facts['hold_count']} HOLD/intermediate {hold_word}, and "
+            f"{facts['join_count']} JOIN/MATCH {join_word}."
+        ),
+        'duplicate_status': duplicate_text,
+        'recommended_direction': direction,
+    }
+
+
+def parse_summary_field_lines(text):
+    fields = {}
+    for raw_line in str(text or '').splitlines():
+        line = raw_line.strip().strip('-').strip()
+        if ':' not in line:
+            continue
+        label, value = line.split(':', 1)
+        key = label.strip().lower().replace(' ', '_')
+        fields[key] = value.strip()
+    return fields
+
+
+def ai_report_summary(facts):
+    client = get_openai_client()
+    if client is None:
+        return {}
+
+    cache_key = json.dumps(facts, sort_keys=True)
+    cache = st.session_state.setdefault('report_summary_cache', {})
+    if cache_key in cache:
+        return cache[cache_key]
+
+    prompt = f"""
+Write a concise Power BI migration summary for a report maker.
+Use only the facts provided.
+Do not invent missing business meaning.
+Keep it under 7 lines.
+Return valid JSON with these keys: purpose, main_inputs, final_output, complexity, duplicate_status, recommended_direction.
+
+Report name: {facts['report']}
+Sources: {', '.join(facts['sources'])}
+Final output: {facts['final_output']}
+HOLD steps: {facts['hold_count']}
+JOIN/MATCH count: {facts['join_count']}
+Formula count: {facts['formula_count']}
+Filter count: {facts['filter_count']}
+Duplicate status: {facts['duplicate_status']}
+Recommended layer: {facts['recommended_layer']}
+""".strip()
+
+    try:
+        response = client.responses.create(
+            model='gpt-4.1-mini',
+            input=prompt,
+            temperature=0.1,
+        )
+        data = parse_llm_json(response.output_text) or parse_summary_field_lines(response.output_text)
+        result = {
+            'purpose': normalize_llm_text(data.get('purpose', '')),
+            'main_inputs': normalize_llm_text(data.get('main_inputs', '')),
+            'final_output': normalize_llm_text(data.get('final_output', '')),
+            'complexity': normalize_llm_text(data.get('complexity', '')),
+            'duplicate_status': normalize_llm_text(data.get('duplicate_status', '')),
+            'recommended_direction': normalize_llm_text(data.get('recommended_direction', '')),
+        }
+    except Exception:
+        result = {}
+
+    cache[cache_key] = result
+    return result
+
+
+def html_code(value):
+    return f"<code>{escape(str(value or ''))}</code>"
+
+
+def html_code_list(values):
+    return ', '.join(html_code(value) for value in values) or 'No source tables detected'
+
+
+def render_start_here(report_row, source_df, lineage_df, join_df, final_df):
+    facts = build_start_here_facts(report_row, source_df, lineage_df, join_df, final_df)
+    summary = fallback_report_summary(facts)
+    ai_summary = ai_report_summary(facts)
+    for key in summary:
+        if ai_summary.get(key):
+            summary[key] = ai_summary[key]
 
     st.markdown(
         f"""
         <div class="wizard-card">
-          <h3>Report: {report}</h3>
-          <p><strong>What this report does:</strong> This report reads {source_text}, applies WebFOCUS preparation logic, and produces {final_output}.</p>
-          <p><strong>Main sources:</strong> {source_text}</p>
-          <p><strong>Final output:</strong> {final_output}</p>
-          <p><strong>Duplicate check:</strong> {duplicate_note}</p>
-          <p><strong>Recommended build path:</strong> {approach}</p>
-          <p><strong>Why:</strong> This recommendation is rule-based because the report has {why}.</p>
-          {badge(f"SQL View: {sql_need}", "high" if sql_need == "Recommended" else "medium" if sql_need == "Optional" else "low")}
-          {badge(f"Type: {report_row.get('Type', 'Report')}")}
-          {badge(f"Status: {report_row.get('Status', 'Ready')}")}
+          <p><strong>Report:</strong> {html_code(facts['report'])}</p>
+          <p><strong>Purpose:</strong> {escape(summary['purpose'])}</p>
+          <p><strong>Main inputs:</strong> {html_code_list(facts['sources'])}</p>
+          <p><strong>Final output:</strong> {html_code(facts['final_output'])}</p>
+          <p><strong>Migration complexity:</strong> {escape(summary['complexity'])}</p>
+          <p><strong>Duplicate status:</strong> {escape(summary['duplicate_status'])}</p>
+          <p><strong>Recommended direction:</strong> {escape(summary['recommended_direction'])}</p>
         </div>
         """,
         unsafe_allow_html=True,
     )
-    if duplicate_type in {'Exact Duplicate', 'Near Duplicate', 'Same Data Source'}:
-        st.warning(
-            f"Duplicate/variant note: this report is marked as {duplicate_type}. "
-            "Consider building one reusable Power BI report and using slicers/parameters instead of rebuilding separately."
-        )
-    else:
-        st.caption("Duplicate status: Unique")
 
 
 def render_source_output_flow(report_row, source_df, lineage_df, join_df, final_df):
@@ -4525,7 +4675,6 @@ if analysis_result:
         selected_fex_count = analysis_result["selected_fex_count"]
         ra_uploaded = analysis_result["ra_uploaded"]
         fn = analysis_result["fn"]
-        ai_mode = analysis_result.get("llm_options", {}).get("mode", "Smart")
         overview_df = display_tables['overview']
 
         show_download_button(output_stream, fn, "download_top")
@@ -4542,6 +4691,7 @@ if analysis_result:
                 "Choose a report to inspect",
                 report_options,
                 key="report_explorer_choice",
+                label_visibility="collapsed",
             )
             selected_name, selected_path, _ = [part.strip() for part in selected_option.split('|', 2)]
 
@@ -4572,12 +4722,6 @@ if analysis_result:
                 r3.metric("Filters", int(report_row['Filter Count']))
                 r4.metric("JOIN/MATCH", int(report_row['Join / Match Count']))
                 r5.metric("Drilldowns", int(report_row.get('Drilldown Count', 0)))
-
-                st.info(
-                    f"Detected source/lookup tables: {report_row['Source Tables'] or 'no detected real source/lookup table'}. "
-                    f"This report uses {report_row['Field Count']} detected fields, has {report_row['Formula Count']} formulas, "
-                    f"{report_row['Filter Count']} filters/parameters, and {report_row['Join / Match Count']} JOIN/MATCH rows."
-                )
 
                 report_tabs = st.tabs([
                     "Start Here",
