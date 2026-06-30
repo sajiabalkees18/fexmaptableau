@@ -2891,6 +2891,99 @@ st.markdown(
         font-weight: 800;
         margin: 18px 0 8px 0;
     }
+
+    .upload-card {
+    background: #FFFFFF;
+    border: 1px solid #E6E8EC;
+    border-radius: 16px;
+    padding: 20px 22px;
+    box-shadow: 0 1px 3px rgba(16, 24, 40, 0.06);
+    min-height: 100%;
+}
+
+.upload-card-small {
+    background: #FFFFFF;
+    border: 1px solid #E6E8EC;
+    border-radius: 16px;
+    padding: 18px 20px;
+    box-shadow: 0 1px 3px rgba(16, 24, 40, 0.06);
+    margin-bottom: 16px;
+}
+
+.card-title-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 4px;
+}
+
+.card-title {
+    font-size: 1rem;
+    font-weight: 800;
+    color: #1F2937;
+}
+
+.card-subtitle {
+    font-size: 0.86rem;
+    color: #6B7280;
+    margin-bottom: 14px;
+}
+
+.badge-required {
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: #B42318;
+    background: #FFF1F0;
+    border: 1px solid #FFE1DF;
+    border-radius: 999px;
+    padding: 4px 9px;
+}
+
+.badge-optional {
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: #475467;
+    background: #F2F4F7;
+    border: 1px solid #E4E7EC;
+    border-radius: 999px;
+    padding: 4px 9px;
+}
+
+.file-count-box {
+    background: #F8FAFC;
+    border: 1px solid #E5E7EB;
+    border-radius: 12px;
+    padding: 10px 12px;
+    margin-top: 12px;
+    font-size: 0.88rem;
+    color: #374151;
+    font-weight: 600;
+}
+
+.file-list-preview {
+    margin-top: 10px;
+    display: grid;
+    gap: 8px;
+}
+
+.file-row-preview {
+    background: #F8FAFC;
+    border: 1px solid #E5E7EB;
+    border-radius: 10px;
+    padding: 8px 10px;
+    font-size: 0.84rem;
+    color: #374151;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.file-size-muted {
+    color: #6B7280;
+    font-size: 0.78rem;
+}
+
     div[data-testid="stMetric"] {
         background: #FFFFFF;
         border: 1px solid var(--kash-border);
@@ -3129,29 +3222,168 @@ with st.expander("How to use KashMap", expanded=True):
 
 st.markdown('<div class="section-label">Upload Files</div>', unsafe_allow_html=True)
 
-upload_col, ra_col = st.columns([1.2, 1])
+upload_col, side_col = st.columns([1.45, 1], gap="large")
 
 with upload_col:
-    mode = st.radio("FEX input type", ["Multiple FEX Files", "ZIP File"], horizontal=True)
+    st.markdown(
+        """
+        <div class="upload-card">
+            <div class="card-title-row">
+                <div class="card-title">Upload FEX Reports</div>
+                <div class="badge-required">Required</div>
+            </div>
+            <div class="card-subtitle">
+                Upload multiple .fex files or one ZIP folder containing FEX reports.
+            </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    mode = st.radio(
+        "FEX input type",
+        ["Multiple FEX Files", "ZIP File"],
+        horizontal=True,
+        label_visibility="collapsed",
+    )
 
     if mode == "Multiple FEX Files":
         uploaded_fex_files = st.file_uploader(
-            "Upload one or more .fex files",
+            "Add FEX files",
             type=["fex"],
             accept_multiple_files=True,
+            label_visibility="collapsed",
         )
         uploaded_zip = None
+
+        if uploaded_fex_files:
+            total_size = sum(getattr(file, "size", 0) for file in uploaded_fex_files)
+            st.markdown(
+                f"""
+                <div class="file-count-box">
+                    {len(uploaded_fex_files)} FEX file(s) uploaded · {total_size / 1024:.1f} KB total
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+            preview_files = uploaded_fex_files[:5]
+            file_rows = ""
+
+            for file in preview_files:
+                file_rows += f"""
+                <div class="file-row-preview">
+                    <span>📄 {escape(file.name)}</span>
+                    <span class="file-size-muted">{getattr(file, "size", 0) / 1024:.1f} KB</span>
+                </div>
+                """
+
+            remaining = len(uploaded_fex_files) - len(preview_files)
+
+            if remaining > 0:
+                file_rows += f"""
+                <div class="file-row-preview">
+                    <span>+ {remaining} more file(s)</span>
+                    <span class="file-size-muted">included</span>
+                </div>
+                """
+
+            st.markdown(
+                f"""
+                <div class="file-list-preview">
+                    {file_rows}
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
     else:
-        uploaded_zip = st.file_uploader("Upload ZIP file containing FEX files", type=["zip"])
+        uploaded_zip = st.file_uploader(
+            "Add ZIP file",
+            type=["zip"],
+            label_visibility="collapsed",
+        )
         uploaded_fex_files = []
 
-with ra_col:
+        if uploaded_zip:
+            st.markdown(
+                f"""
+                <div class="file-count-box">
+                    ZIP uploaded · {uploaded_zip.size / 1024:.1f} KB
+                </div>
+                <div class="file-list-preview">
+                    <div class="file-row-preview">
+                        <span>🗂️ {escape(uploaded_zip.name)}</span>
+                        <span class="file-size-muted">{uploaded_zip.size / 1024:.1f} KB</span>
+                    </div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+    st.markdown("</div>", unsafe_allow_html=True)
+
+
+with side_col:
+    st.markdown(
+        """
+        <div class="upload-card-small">
+            <div class="card-title-row">
+                <div class="card-title">Resource Analyzer File</div>
+                <div class="badge-optional">Optional</div>
+            </div>
+            <div class="card-subtitle">
+                Upload this only if you want to match or filter active reports.
+            </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
     resource_analyzer_file = st.file_uploader(
-        "Optional: Upload Resource Analyzer file",
+        "Upload RA file",
         type=["xlsx", "xls", "csv"],
         help="Optional. Upload this only if you want to match/filter reports using Resource Analyzer data.",
+        label_visibility="collapsed",
     )
-    output_name = st.text_input("Output file name", value="KashMap_WebFOCUS_Migration_Output.xlsx")
+
+    if resource_analyzer_file:
+        st.markdown(
+            f"""
+            <div class="file-count-box">
+                RA file uploaded · {resource_analyzer_file.size / 1024:.1f} KB
+            </div>
+            <div class="file-list-preview">
+                <div class="file-row-preview">
+                    <span>📊 {escape(resource_analyzer_file.name)}</span>
+                    <span class="file-size-muted">{resource_analyzer_file.size / 1024:.1f} KB</span>
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+    st.markdown("</div>", unsafe_allow_html=True)
+
+    st.markdown(
+        """
+        <div class="upload-card-small">
+            <div class="card-title-row">
+                <div class="card-title">Output Settings</div>
+            </div>
+            <div class="card-subtitle">
+                Name of the generated Excel migration workbook.
+            </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    output_name = st.text_input(
+        "Output file name",
+        value="KashMap_WebFOCUS_Migration_Output.xlsx",
+        label_visibility="collapsed",
+    )
+
+    st.markdown("</div>", unsafe_allow_html=True)
+
     ai_usage_mode = "Minimal"
     use_llm_translation = False
     llm_translate_formulas = False
