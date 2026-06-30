@@ -2909,6 +2909,73 @@ st.markdown(
     box-shadow: 0 1px 3px rgba(16, 24, 40, 0.06);
     margin-bottom: 16px;
 }
+
+.kash-table-wrap {
+    border: 1px solid #D0D5DD;
+    border-radius: 14px;
+    overflow: hidden;
+    margin: 14px 0 22px 0;
+    box-shadow: 0 4px 14px rgba(16, 24, 40, 0.08);
+    background: #FFFFFF;
+}
+
+.kash-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.9rem;
+}
+
+.kash-table thead th {
+    background: #1F2937;
+    color: #FFFFFF;
+    font-weight: 800;
+    text-align: left;
+    padding: 12px 14px;
+    border-right: 1px solid #374151;
+    white-space: nowrap;
+}
+
+.kash-table thead th:last-child {
+    border-right: none;
+}
+
+.kash-table tbody td {
+    padding: 11px 14px;
+    border-bottom: 1px solid #E5E7EB;
+    border-right: 1px solid #EEF0F3;
+    color: #1F2937;
+    vertical-align: top;
+}
+
+.kash-table tbody td:last-child {
+    border-right: none;
+}
+
+.kash-table tbody tr:nth-child(even) {
+    background: #F8FAFC;
+}
+
+.kash-table tbody tr:hover {
+    background: #FFF7ED;
+}
+
+.kash-table tbody tr:last-child td {
+    border-bottom: none;
+}
+
+.kash-table td:first-child {
+    font-weight: 700;
+    color: #111827;
+}
+
+div[data-testid="stDataFrame"] {
+    border: 1px solid #D0D5DD;
+    border-radius: 14px;
+    overflow: hidden;
+    box-shadow: 0 4px 14px rgba(16, 24, 40, 0.06);
+    margin: 14px 0 22px 0;
+}
+
 .card-title {
     font-size: 1rem;
     font-weight: 800;
@@ -3470,12 +3537,37 @@ def show_download_button(output_stream, file_name, key):
     )
 
 
-def show_table_or_info(df, message):
+def show_table_or_info(df, message, large=False, height=360):
     if df is None or df.empty:
         st.info(message)
-    else:
-        st.dataframe(df, use_container_width=True, hide_index=True)
+        return
 
+    # Large tables stay as scrollable Streamlit dataframes
+    if large or len(df) > 15:
+        st.dataframe(
+            df,
+            use_container_width=True,
+            hide_index=True,
+            height=height,
+        )
+        return
+
+    # Small decision tables become polished HTML tables
+    html = df.to_html(
+        index=False,
+        escape=True,
+        classes="kash-table",
+        border=0,
+    )
+
+    st.markdown(
+        f"""
+        <div class="kash-table-wrap">
+            {html}
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
 def filter_report_df(df, fex_name, file_path):
     if df is None or df.empty:
@@ -4711,7 +4803,12 @@ def render_sources_hold_combined(source_df, lineage_df, report_row):
     render_source_files_tables(source_df, report_row)
     with st.expander("Show raw FILEDEF/source evidence"):
         cols = [col for col in ['Source Name', 'Detected Source Type', 'FILEDEF / Raw Source Reference', 'Notes'] if col in source_df.columns]
-        show_table_or_info(source_df[cols] if source_df is not None and not source_df.empty else source_df, "No source evidence found.")
+        show_table_or_info(
+    source_df[cols] if source_df is not None and not source_df.empty else source_df,
+    "No source evidence found.",
+    large=True,
+    height=420,
+)
     st.subheader("HOLD / Temporary Datasets")
     render_hold_lineage_inspector(lineage_df, report_row)
 
@@ -4721,12 +4818,22 @@ def render_joins_filters_combined(join_df, filter_df, report_row):
     render_joins_matches_inspector(join_df, report_row)
     with st.expander("Show raw JOIN/MATCH statements"):
         cols = [col for col in ['Mapping Type', 'From Table', 'From Key', 'To Table', 'To Key', 'Raw WebFOCUS Statement', 'Review Reason'] if col in join_df.columns]
-        show_table_or_info(join_df[cols] if join_df is not None and not join_df.empty else join_df, "No JOIN/MATCH statements found.")
+        show_table_or_info(
+    join_df[cols] if join_df is not None and not join_df.empty else join_df,
+    "No JOIN/MATCH statements found.",
+    large=True,
+    height=420,
+)
     st.subheader("Filters / Parameters")
     render_filters_parameters_inspector(filter_df)
     with st.expander("Show raw filter expressions"):
         cols = [col for col in ['Filter Type', 'Expression', 'Parameter', 'Fields Used', 'Power BI Guidance'] if col in filter_df.columns]
-        show_table_or_info(filter_df[cols] if filter_df is not None and not filter_df.empty else filter_df, "No filter expressions found.")
+        show_table_or_info(
+    filter_df[cols] if filter_df is not None and not filter_df.empty else filter_df,
+    "No filter expressions found.",
+    large=True,
+    height=420,
+)
 
 
 def render_joins_tab(join_df, report_row):
