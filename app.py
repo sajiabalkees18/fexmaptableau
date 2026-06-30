@@ -1,6 +1,3 @@
-gooood
-
-
 import re
 import json
 import zipfile
