@@ -4002,10 +4002,13 @@ def render_calculations_mappings_inspector(formula_df, mapping_df):
                 'Mappings / DECODE': int(df['Formula Type'].astype(str).str.contains('Decode/Mapping', case=False, na=False).sum()),
                 'Unknown / review': int(df['Formula Type'].astype(str).str.contains('Direct/Other', case=False, na=False).sum()),
             }
-            st.dataframe(
-                pd.DataFrame([{'Calculation Group': k, 'Count': v} for k, v in group_counts.items()]),
-                use_container_width=True,
-                hide_index=True,
+            calculation_group_df = pd.DataFrame(
+               [{'Calculation Group': k, 'Count': v} for k, v in group_counts.items()]
+            )
+
+            show_table_or_info(
+                 calculation_group_df,
+                 "No calculation groups were detected."
             )
             df['WebFOCUS Calculation'] = df['Formula Source'].astype(str) + ' ' + df['Field Name'].astype(str)
             df['Purpose'] = df['Formula Type']
