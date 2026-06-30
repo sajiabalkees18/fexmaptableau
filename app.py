@@ -4052,7 +4052,11 @@ def render_calculations_mappings_inspector(formula_df, mapping_df):
             ]
             if formula_df is not None and not formula_df.empty and col in formula_df.columns
         ]
-        show_table_or_info(formula_df[cols] if cols else formula_df, "No formula evidence found.")
+        show_table_or_info(
+    formula_df[cols] if cols else formula_df,
+    "No formula evidence found.",
+    large=True,
+)
 
 
 def sql_view_reasons(report_row, source_df, lineage_df, join_df):
