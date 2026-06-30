@@ -3271,7 +3271,7 @@ with st.expander("How to use KashMap", expanded=True):
 
 st.markdown('<div class="section-label">Upload Files</div>', unsafe_allow_html=True)
 
-upload_col, side_col = st.columns([0.55, 0.45], gap="large")
+upload_col, side_col = st.columns([1, 1], gap="large")
 
 with upload_col:
     upload_card = st.container(border=True)
@@ -3373,7 +3373,7 @@ with side_col:
             key="resource_analyzer_uploader",
         )
 
-    st.markdown("<div style='height: 18px;'></div>", unsafe_allow_html=True)
+    st.markdown("<div style='height: 10px;'></div>", unsafe_allow_html=True)
 
     output_card = st.container(border=True)
 
