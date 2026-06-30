@@ -94,10 +94,10 @@ FINAL_SUMMARY_WIDTHS = [48, 38]
 
 FILTER_PARAM_HEADERS = [
     'File Path', 'File Name', 'Filter Type', 'Expression', 'Parameter',
-    'Fields Used', 'Power BI Guidance',
+    'Fields Used',
 ]
 
-FILTER_PARAM_WIDTHS = [42, 30, 16, 80, 35, 40, 55]
+FILTER_PARAM_WIDTHS = [42, 30, 16, 80, 35, 40]
 
 FORMULA_MAPPING_HEADERS = [
     'File Path', 'File Name', 'Formula Source', 'Field Name',
@@ -2261,7 +2261,6 @@ def write_filter_parameter_sheet(ws, parsed_results):
     item['expression'],
     ', '.join(item['parameters']),
     ', '.join(item['fields']),
-    item['power_bi'],
 ]
 
             for col, val in enumerate(vals, 1):
@@ -2687,13 +2686,6 @@ def build_output_workbook_cloud_safe(fex_items, allowed_program_names, matched_p
             _append_row_values(ws_filters, [
                 folder, fex_name, item['type'], item['expression'],
                 ', '.join(item['parameters']), ', '.join(item['fields']),
-                item['power_bi'],
-                item.get('suggested_power_bi_type', ''),
-                item.get('suggested_power_bi_expression_action', ''),
-                item.get('llm_notes', ''),
-                item.get('needs_manual_review', ''),
-                item.get('review_reason', ''),
-                item.get('confidence', ''),
             ])
     progress.progress(0.88)
 
@@ -2706,11 +2698,6 @@ def build_output_workbook_cloud_safe(fex_items, allowed_program_names, matched_p
                 folder, fex_name, item['formula_source'], item['field'],
                 item['format'], item['formula_type'], item['formula'],
                 ', '.join(item['raw_fields']), ', '.join(item['parameters']),
-                item.get('suggested_power_bi_type', ''),
-                item.get('suggested_power_bi_expression_action', ''),
-                item.get('needs_manual_review', ''),
-                item.get('review_reason', ''),
-                item.get('confidence', ''),
             ])
     progress.progress(0.92)
 
@@ -2723,10 +2710,7 @@ def build_output_workbook_cloud_safe(fex_items, allowed_program_names, matched_p
                 folder, fex_name, item['mapping_type'], item['from_table'], item['from_key'],
                 item['to_table'], item['to_key'], item['join_type'], item['output_hold'],
                 item['raw_statement'],
-                item.get('suggested_power_bi_expression_action', ''),
-                item.get('needs_manual_review', ''),
-                item.get('review_reason', ''),
-                item.get('confidence', ''),
+
             ])
     progress.progress(0.95)
 
