@@ -2808,19 +2808,21 @@ st.markdown(
     """
     <style>
     :root {
-        --kash-bg: #FFFDF8;
+        --kash-bg: #FFFFFF;
+        --kash-section: #FBFAF8;
         --kash-card: #FFFFFF;
-        --kash-navy: #14213D;
-        --kash-deep: #101828;
+        --kash-navy: #1F2933;
+        --kash-deep: #111827;
         --kash-blue: #2563EB;
         --kash-blue-soft: #EAF2FF;
-        --kash-gold: #F26722;
+        --kash-gold: #FF5A1F;
         --kash-green: #2E7D32;
-        --kash-orange: #F26722;
-        --kash-orange-soft: #FFF1E7;
+        --kash-orange: #FF5A1F;
+        --kash-orange-dark: #E94D13;
+        --kash-orange-soft: #FFF3EC;
         --kash-red: #B42318;
-        --kash-border: #E7E2D8;
-        --kash-muted: #667085;
+        --kash-border: #E5E7EB;
+        --kash-muted: #6B7280;
     }
     .stApp {
         background: var(--kash-bg);
@@ -2834,8 +2836,8 @@ st.markdown(
         position: relative;
         overflow: hidden;
         isolation: isolate;
-        border: 1px solid rgba(242, 103, 34, 0.28);
-        background: linear-gradient(135deg, #FFFFFF 0%, #FFF8F0 64%, #FFF1E7 100%);
+        border: 1px solid #FFE0D2;
+        background: linear-gradient(135deg, #FFFFFF 0%, #FFFFFF 58%, #FFF7F2 100%);
         border-radius: 8px;
         padding: 30px 34px;
         margin-bottom: 20px;
@@ -2844,15 +2846,18 @@ st.markdown(
     .kash-hero::before {
         content: "";
         position: absolute;
-        inset: 0;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        width: 42%;
         z-index: -1;
-        opacity: 0.65;
+        opacity: 0.55;
         background-image:
-            linear-gradient(120deg, rgba(242, 103, 34, 0.18) 1px, transparent 1px),
-            linear-gradient(35deg, rgba(242, 103, 34, 0.11) 1px, transparent 1px),
-            radial-gradient(circle at 78% 24%, rgba(242, 103, 34, 0.34) 0 3px, transparent 4px),
-            radial-gradient(circle at 88% 58%, rgba(242, 103, 34, 0.24) 0 2px, transparent 3px),
-            radial-gradient(circle at 70% 74%, rgba(242, 103, 34, 0.22) 0 2px, transparent 3px);
+            linear-gradient(120deg, rgba(255, 90, 31, 0.16) 1px, transparent 1px),
+            linear-gradient(35deg, rgba(255, 90, 31, 0.10) 1px, transparent 1px),
+            radial-gradient(circle at 42% 25%, rgba(255, 90, 31, 0.34) 0 3px, transparent 4px),
+            radial-gradient(circle at 72% 58%, rgba(255, 90, 31, 0.24) 0 2px, transparent 3px),
+            radial-gradient(circle at 30% 76%, rgba(255, 90, 31, 0.22) 0 2px, transparent 3px);
         background-size: 98px 98px, 142px 142px, auto, auto, auto;
     }
     .kash-title {
@@ -2861,6 +2866,12 @@ st.markdown(
         color: var(--kash-orange);
         margin: 0;
         letter-spacing: 0;
+    }
+    .kash-title-kash {
+        color: #111827;
+    }
+    .kash-title-map {
+        color: var(--kash-orange);
     }
     .kash-subtitle {
         font-size: 1.15rem;
@@ -2900,6 +2911,15 @@ st.markdown(
         color: #334155;
         line-height: 1.45;
         margin: 4px 0 10px 0;
+    }
+    div[data-testid="stExpander"] {
+        border: 1px solid var(--kash-border);
+        border-radius: 8px;
+        background: #FFFFFF;
+        box-shadow: none;
+    }
+    div[data-testid="stExpander"]:hover {
+        border-left: 4px solid var(--kash-orange);
     }
     .badge {
         display: inline-block;
@@ -3031,14 +3051,26 @@ st.markdown(
         height: 3px;
     }
     .stButton > button, .stDownloadButton > button {
-        border-radius: 8px;
+        border-radius: 10px;
         border: 1px solid var(--kash-border);
-        font-weight: 800;
+        font-weight: 700;
     }
     .stButton > button[kind="primary"] {
         background: var(--kash-orange);
         border-color: var(--kash-orange);
         color: white;
+    }
+    .stButton > button[kind="primary"]:hover {
+        background: var(--kash-orange-dark);
+        border-color: var(--kash-orange-dark);
+        color: white;
+    }
+    div[data-testid="stFileUploaderDropzone"] {
+        background-color: #F7F7F7;
+        border: 1px solid #E5E5E5;
+    }
+    div[role="radiogroup"] label [data-testid="stMarkdownContainer"] p {
+        color: var(--kash-deep);
     }
     @media (max-width: 700px) {
         .kash-title {
@@ -3056,7 +3088,7 @@ st.markdown(
 st.markdown(
     """
     <div class="kash-hero">
-      <div class="kash-title">KashMap</div>
+      <div class="kash-title"><span class="kash-title-kash">Kash</span><span class="kash-title-map">Map</span></div>
       <div class="kash-subtitle">Break Down WebFOCUS Complexity for Faster Power BI Migration</div>
     </div>
     """,
@@ -3397,21 +3429,22 @@ def build_start_here_facts(report_row, source_df, lineage_df, join_df, final_df)
 
 
 def fallback_report_summary(facts):
-    purpose_subject = source_business_phrase(facts['sources'])
     source_count = len(facts['sources'])
     source_word = 'source' if source_count == 1 else 'sources'
-    hold_word = 'dataset' if facts['hold_count'] == 1 else 'datasets'
+    hold_word = 'step' if facts['hold_count'] == 1 else 'steps'
+    formula_word = 'formula' if facts['formula_count'] == 1 else 'formulas'
+    filter_word = 'filter' if facts['filter_count'] == 1 else 'filters'
     join_word = 'operation' if facts['join_count'] == 1 else 'operations'
     duplicate_status = facts['duplicate_status']
-    duplicate_label = duplicate_status[:1].upper() + duplicate_status[1:].lower()
+    source_text = ', '.join(facts['sources']) if facts['sources'] else 'the detected WebFOCUS sources'
 
     if duplicate_status in {'Exact Duplicate', 'Near Duplicate', 'Same Data Source'}:
         duplicate_text = (
-            f"{duplicate_label} — rebuild once and reuse the same Power BI approach "
-            "for this duplicate group."
+            f"{duplicate_status} — rebuild once where possible and reuse the same "
+            "Power BI approach for this group."
         )
     else:
-        duplicate_text = "Unique — no duplicate build group was detected for this report."
+        duplicate_text = "Unique — no duplicate group was detected for this report."
 
     if facts['recommended_layer'] == 'SQL View':
         direction = (
@@ -3431,12 +3464,14 @@ def fallback_report_summary(facts):
 
     return {
         'purpose': (
-            f"Prepares {purpose_subject}, then produces the final dataset "
-            f"`{facts['final_output']}`."
+            f"Reads {source_text}, applies WebFOCUS preparation logic, "
+            f"and produces {facts['final_output']}."
         ),
         'complexity': (
-            f"{facts['complexity']} — this report uses {source_count} {source_word}, "
-            f"{facts['hold_count']} HOLD/intermediate {hold_word}, and "
+            f"{facts['complexity']} — {source_count} {source_word}, "
+            f"{facts['hold_count']} HOLD/intermediate {hold_word}, "
+            f"{facts['formula_count']} {formula_word}, "
+            f"{facts['filter_count']} {filter_word}, and "
             f"{facts['join_count']} JOIN/MATCH {join_word}."
         ),
         'duplicate_status': duplicate_text,
@@ -3444,91 +3479,18 @@ def fallback_report_summary(facts):
     }
 
 
-def parse_summary_field_lines(text):
-    fields = {}
-    for raw_line in str(text or '').splitlines():
-        line = raw_line.strip().strip('-').strip()
-        if ':' not in line:
-            continue
-        label, value = line.split(':', 1)
-        key = label.strip().lower().replace(' ', '_')
-        fields[key] = value.strip()
-    return fields
-
-
-def ai_report_summary(facts):
-    client = get_openai_client()
-    if client is None:
-        return {}
-
-    cache_key = json.dumps(facts, sort_keys=True)
-    cache = st.session_state.setdefault('report_summary_cache', {})
-    if cache_key in cache:
-        return cache[cache_key]
-
-    prompt = f"""
-Write a concise Power BI migration summary for a report maker.
-Use only the facts provided.
-Do not invent missing business meaning.
-Keep it under 7 lines.
-Return valid JSON with these keys: purpose, main_inputs, final_output, complexity, duplicate_status, recommended_direction.
-
-Report name: {facts['report']}
-Sources: {', '.join(facts['sources'])}
-Final output: {facts['final_output']}
-HOLD steps: {facts['hold_count']}
-JOIN/MATCH count: {facts['join_count']}
-Formula count: {facts['formula_count']}
-Filter count: {facts['filter_count']}
-Duplicate status: {facts['duplicate_status']}
-Recommended layer: {facts['recommended_layer']}
-""".strip()
-
-    try:
-        response = client.responses.create(
-            model='gpt-4.1-mini',
-            input=prompt,
-            temperature=0.1,
-        )
-        data = parse_llm_json(response.output_text) or parse_summary_field_lines(response.output_text)
-        result = {
-            'purpose': normalize_llm_text(data.get('purpose', '')),
-            'main_inputs': normalize_llm_text(data.get('main_inputs', '')),
-            'final_output': normalize_llm_text(data.get('final_output', '')),
-            'complexity': normalize_llm_text(data.get('complexity', '')),
-            'duplicate_status': normalize_llm_text(data.get('duplicate_status', '')),
-            'recommended_direction': normalize_llm_text(data.get('recommended_direction', '')),
-        }
-    except Exception:
-        result = {}
-
-    cache[cache_key] = result
-    return result
-
-
-def html_code(value):
-    return f"<code>{escape(str(value or ''))}</code>"
-
-
-def html_code_list(values):
-    return ', '.join(html_code(value) for value in values) or 'No source tables detected'
-
-
 def render_start_here(report_row, source_df, lineage_df, join_df, final_df):
     facts = build_start_here_facts(report_row, source_df, lineage_df, join_df, final_df)
     summary = fallback_report_summary(facts)
-    ai_summary = ai_report_summary(facts)
-    for key in summary:
-        if ai_summary.get(key):
-            summary[key] = ai_summary[key]
+    source_text = ', '.join(facts['sources']) if facts['sources'] else 'No source tables detected'
 
     st.markdown(
         f"""
         <div class="wizard-card">
-          <p><strong>Report:</strong> {html_code(facts['report'])}</p>
+          <p><strong>Report:</strong> {escape(facts['report'])}</p>
           <p><strong>Purpose:</strong> {escape(summary['purpose'])}</p>
-          <p><strong>Main inputs:</strong> {html_code_list(facts['sources'])}</p>
-          <p><strong>Final output:</strong> {html_code(facts['final_output'])}</p>
+          <p><strong>Main sources:</strong> {escape(source_text)}</p>
+          <p><strong>Final output:</strong> {escape(facts['final_output'])}</p>
           <p><strong>Migration complexity:</strong> {escape(summary['complexity'])}</p>
           <p><strong>Duplicate status:</strong> {escape(summary['duplicate_status'])}</p>
           <p><strong>Recommended direction:</strong> {escape(summary['recommended_direction'])}</p>
