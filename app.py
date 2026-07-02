@@ -115,6 +115,12 @@ JOIN_MATCH_HEADERS = [
 
 JOIN_MATCH_WIDTHS = [42, 30, 18, 28, 32, 28, 32, 24, 24, 90]
 
+VALIDATION_CHECKLIST_HEADERS = [
+    'File Path', 'File Name', 'Check Category', 'Validation Check',
+    'Required', 'Trigger Rule', 'Status', 'Tester Notes',
+]
+VALIDATION_CHECKLIST_WIDTHS = [42, 30, 26, 90, 14, 36, 18, 50]
+
 def _fill(bg):
     return PatternFill('solid', start_color=bg)
 
@@ -1807,6 +1813,115 @@ def duplicate_counts(duplicate_records):
     }
 
 
+
+def build_validation_rows_raw(
+    file_path,
+    file_name,
+    sql_view_need='',
+    has_join=False,
+    has_match=False,
+    dataset_shape='',
+    has_drilldown=False,
+):
+    rows = []
+
+    def add_check(category, check, rule):
+        rows.append({
+            'File Path': file_path,
+            'File Name': file_name,
+            'Check Category': category,
+            'Validation Check': check,
+            'Required': 'Yes',
+            'Trigger Rule': rule,
+            'Status': 'Pending',
+            'Tester Notes': '',
+        })
+
+    if sql_view_need == 'Recommended':
+        add_check(
+            'SQL / Data Validation',
+            'Validate SQL view output before connecting Power BI.',
+            'SQL View Need = Recommended',
+        )
+
+    if has_join:
+        add_check(
+            'SQL / Data Validation',
+            'Check join key formatting, nulls, duplicates, and cardinality.',
+            'JOIN/MATCH detected',
+        )
+
+    add_check(
+        'SQL / Data Validation',
+        'Compare final row count between WebFOCUS output and Power BI dataset.',
+        'Always',
+    )
+    add_check(
+        'Business Total Validation',
+        'Validate totals for the main measure/value columns.',
+        'Always',
+    )
+
+    if has_match:
+        add_check(
+            'Business Total Validation',
+            'MATCH FILE output validated against WebFOCUS row counts and business totals.',
+            'MATCH FILE detected',
+        )
+
+    add_check(
+        'Report Logic Validation',
+        'Check filters and parameters match the WebFOCUS report.',
+        'Always',
+    )
+    add_check(
+        'Report Logic Validation',
+        'Confirm final visual type and grouping fields.',
+        'Always',
+    )
+
+    if str(dataset_shape or '').startswith('Long'):
+        add_check(
+            'Report Logic Validation',
+            'Confirm unpivoted delay/category rows match the original stacked/matrix output.',
+            'Long/unpivoted dataset detected',
+        )
+
+    if has_drilldown:
+        add_check(
+            'Interaction Validation',
+            'Drillthrough opens the correct detail page and passes the expected field/parameter.',
+            'Drilldown detected',
+        )
+
+    return rows
+
+
+def build_validation_rows(report_row, join_df, final_df, drilldown_df=None):
+    file_path = report_row.get('File Path', '')
+    file_name = report_row.get('FEX Name', '')
+    has_join = join_df is not None and not join_df.empty
+    has_match = False
+    if has_join and 'Mapping Type' in join_df.columns:
+        has_match = (join_df['Mapping Type'].astype(str) == 'MATCH FILE').any()
+
+    dataset_shape = ''
+    if final_df is not None and not final_df.empty:
+        dataset_shape = str(final_df.iloc[0].get('Dataset Shape', ''))
+
+    has_drilldown = drilldown_df is not None and not drilldown_df.empty
+
+    return build_validation_rows_raw(
+        file_path=file_path,
+        file_name=file_name,
+        sql_view_need=report_row.get('SQL View Need', ''),
+        has_join=has_join,
+        has_match=has_match,
+        dataset_shape=dataset_shape,
+        has_drilldown=has_drilldown,
+    )
+
+
 def build_display_tables(parsed_results, duplicate_records, allowed_program_names, matched_pairs):
     duplicate_lookup = {
         (record['folder'], record['fex_name']): record
@@ -1825,6 +1940,7 @@ def build_display_tables(parsed_results, duplicate_records, allowed_program_name
     final_dataset_rows = []
     build_plan_rows = []
     drilldown_rows = []
+    validation_rows = []
 
     for folder, fex_name, parsed in parsed_results:
         dup = duplicate_lookup.get((folder, fex_name), {})
@@ -1881,6 +1997,19 @@ def build_display_tables(parsed_results, duplicate_records, allowed_program_name
             'Duplicate Type': dup.get('category', 'Unparsed'),
             'Parse Status': 'Parsed' if parsed is not None else 'Unparsed',
         })
+
+        if parsed is None:
+            validation_rows.extend(build_validation_rows_raw(folder, fex_name))
+        else:
+            validation_rows.extend(build_validation_rows_raw(
+                file_path=folder,
+                file_name=fex_name,
+                sql_view_need=sql_view['need'],
+                has_join=bool(parsed.get('join_match_mapping')),
+                has_match=any(row.get('mapping_type') == 'MATCH FILE' for row in parsed.get('join_match_mapping', [])),
+                dataset_shape=parsed['final_dataset_plan'][0].get('Dataset Shape', '') if parsed.get('final_dataset_plan') else '',
+                has_drilldown=bool(parsed.get('drilldowns')),
+            ))
 
         duplicate_rows.append({
             'File Path': folder,
@@ -2013,6 +2142,7 @@ def build_display_tables(parsed_results, duplicate_records, allowed_program_name
         'drilldowns': pd.DataFrame(drilldown_rows),
         'duplicates': pd.DataFrame(duplicate_rows),
         'resource_analyzer': pd.DataFrame(ra_rows),
+        'validation': pd.DataFrame(validation_rows),
     }
 
 
@@ -2616,6 +2746,7 @@ def build_output_workbook_cloud_safe(fex_items, allowed_program_names, matched_p
     ws_formulas = _setup_write_only_sheet(wb, 'Formula Mapping', FORMULA_MAPPING_HEADERS, FORMULA_MAPPING_WIDTHS)
     ws_join = _setup_write_only_sheet(wb, 'Join Match', JOIN_MATCH_HEADERS, JOIN_MATCH_WIDTHS)
     ws_summary = _setup_write_only_sheet(wb, 'Final Summary', FINAL_SUMMARY_HEADERS, FINAL_SUMMARY_WIDTHS)
+    ws_validation = _setup_write_only_sheet(wb, 'Validation Checklist', VALIDATION_CHECKLIST_HEADERS, VALIDATION_CHECKLIST_WIDTHS)
 
     status.text("Writing Field Inventory sheet...")
     for idx, (folder, fex_name, parsed) in enumerate(parsed_results, start=1):
@@ -2713,6 +2844,22 @@ def build_output_workbook_cloud_safe(fex_items, allowed_program_names, matched_p
 
             ])
     progress.progress(0.95)
+
+    status.text("Writing Validation Checklist sheet...")
+    validation_df = display_tables.get('validation', pd.DataFrame())
+    if validation_df is not None and not validation_df.empty:
+        for _, item in validation_df.iterrows():
+            _append_row_values(ws_validation, [
+                item.get('File Path', ''),
+                item.get('File Name', ''),
+                item.get('Check Category', ''),
+                item.get('Validation Check', ''),
+                item.get('Required', 'Yes'),
+                item.get('Trigger Rule', ''),
+                item.get('Status', 'Pending'),
+                item.get('Tester Notes', ''),
+            ])
+    progress.progress(0.965)
 
     status.text("Writing Final Summary sheet...")
     summary_rows = [
@@ -4756,26 +4903,93 @@ def render_filters_calcs(filter_df, formula_df):
 
 
 def render_validation_checklist(report_row, join_df, final_df, drilldown_df=None):
-    checks = [
-        "Compare final row count between WebFOCUS output and Power BI dataset.",
-        "Validate totals for the main measure/value columns.",
-        "Check filters and parameters match the WebFOCUS report.",
-        "Confirm final visual type and grouping fields.",
+    rows = build_validation_rows(report_row, join_df, final_df, drilldown_df)
+
+    st.subheader("Migration Validation Checklist")
+    st.caption("Use this before marking the report as rebuilt in Power BI. Work through each group, tick completed checks, and add tester notes if needed.")
+
+    if not rows:
+        st.info("No validation checks were generated for this report.")
+        return
+
+    report_key = re.sub(r'[^A-Za-z0-9_]+', '_', f"{report_row.get('File Path', '')}_{report_row.get('FEX Name', '')}")
+    checkbox_keys = [f"validation_{report_key}_{idx}" for idx in range(1, len(rows) + 1)]
+
+    if st.button("Reset checklist", key=f"reset_validation_{report_key}"):
+        for key in checkbox_keys:
+            st.session_state[key] = False
+        st.session_state[f"validation_notes_{report_key}"] = ""
+        st.rerun()
+
+    completed = sum(1 for key in checkbox_keys if st.session_state.get(key, False))
+    total = len(rows)
+    progress_value = completed / total if total else 0
+
+    if completed == total:
+        status_text = "Complete"
+        status_class = "validation-complete"
+    elif completed == 0:
+        status_text = "Not started"
+        status_class = "validation-not-started"
+    else:
+        status_text = "In progress"
+        status_class = "validation-progress"
+
+    st.markdown(
+        f"""
+        <div class="validation-summary-card">
+            <div>
+                <div class="validation-summary-title">{completed} / {total} checks completed</div>
+                <div class="validation-summary-subtitle">Status: <span class="{status_class}">{status_text}</span></div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    st.progress(progress_value)
+
+    grouped = defaultdict(list)
+    for idx, row in enumerate(rows, start=1):
+        grouped[row['Check Category']].append((idx, row))
+
+    group_order = [
+        'SQL / Data Validation',
+        'Business Total Validation',
+        'Report Logic Validation',
+        'Interaction Validation',
     ]
 
-    if report_row.get('SQL View Need') == 'Recommended':
-        checks.insert(0, "Validate SQL view output before connecting Power BI.")
-    if join_df is not None and not join_df.empty:
-        checks.insert(0, "Check join key formatting, nulls, duplicates, and cardinality.")
-    if join_df is not None and not join_df.empty and (join_df['Mapping Type'].astype(str) == 'MATCH FILE').any():
-        checks.append("MATCH FILE output validated against WebFOCUS row counts and business totals.")
-    if final_df is not None and not final_df.empty and str(final_df.iloc[0].get('Dataset Shape', '')).startswith('Long'):
-        checks.append("Confirm unpivoted delay/category rows match the original stacked/matrix output.")
-    if drilldown_df is not None and not drilldown_df.empty:
-        checks.append("Drillthrough opens the correct detail page and passes the expected field/parameter.")
+    for category in group_order:
+        items = grouped.get(category, [])
+        if not items:
+            continue
+        with st.container(border=True):
+            st.markdown(f"**{category}**")
+            for idx, row in items:
+                help_text = f"Rule: {row.get('Trigger Rule', '')}"
+                st.checkbox(
+                    row['Validation Check'],
+                    value=st.session_state.get(checkbox_keys[idx - 1], False),
+                    key=checkbox_keys[idx - 1],
+                    help=help_text,
+                )
 
-    for idx, item in enumerate(dict.fromkeys(checks), start=1):
-        st.checkbox(item, value=False, key=f"validation_{report_row['FEX Name']}_{idx}")
+    st.text_area(
+        "Tester notes / issues found",
+        key=f"validation_notes_{report_key}",
+        placeholder="Example: WebFOCUS row count = 12,450; Power BI row count = 12,450. Totals matched.",
+        height=110,
+    )
+
+    checklist_df = pd.DataFrame(rows)
+    st.download_button(
+        "Download this report's validation checklist",
+        data=checklist_df.to_csv(index=False).encode('utf-8'),
+        file_name=f"validation_checklist_{report_row.get('FEX Name', 'report')}.csv",
+        mime="text/csv",
+        key=f"download_validation_{report_key}",
+        use_container_width=True,
+    )
 
 
 def render_sources_hold_combined(source_df, lineage_df, report_row):
