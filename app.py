@@ -656,7 +656,14 @@ def extract_hold_names(text):
     hold_names = set()
 
     for name in re.findall(
-        r'ON\s+TABLE\s+HOLD\s+AS\s+([A-Za-z_]\w*)',
+        r'ON\s+TABLE\s+HOLD\s+AS\s+([A-Za-z0-9_]\w*)',
+        text,
+        re.IGNORECASE
+    ):
+        hold_names.add(name.upper())
+
+    for name in re.findall(
+        r'ON\s+MATCH\s+HOLD\s+AS\s+([A-Za-z0-9_]\w*)',
         text,
         re.IGNORECASE
     ):
@@ -753,14 +760,14 @@ def extract_output_formats(text):
         (
             'PCHOLD',
             re.compile(
-                r'\bON\s+TABLE\s+PCHOLD(?:\s+AS\s+([A-Za-z_][\w-]*))?\s+FORMAT\s+([A-Za-z0-9_]+)',
+                r'\bON\s+TABLE\s+PCHOLD(?:\s+AS\s+([A-Za-z0-9_][\w-]*))?\s+FORMAT\s+([A-Za-z0-9_]+)',
                 re.IGNORECASE
             )
         ),
         (
             'HOLD',
             re.compile(
-                r'\bON\s+TABLE\s+HOLD(?:\s+AS\s+([A-Za-z_][\w-]*))?(?:\s+FORMAT\s+([A-Za-z0-9_]+))?',
+                r'\bON\s+TABLE\s+HOLD(?:\s+AS\s+([A-Za-z0-9_][\w-]*))?(?:\s+FORMAT\s+([A-Za-z0-9_]+))?',
                 re.IGNORECASE
             )
         ),
@@ -868,7 +875,7 @@ def extract_join_match_mapping(text):
         all_tables = [first_table] + re.findall(r'\bFILE\s+(\S+)', block, re.IGNORECASE)
         keys = re.findall(r'\bBY\s+([A-Za-z_][\w.]*)', block, re.IGNORECASE)
         hold = ''
-        hold_match = re.search(r'\b(?:HOLD|PCHOLD)\s+AS\s+([A-Za-z_][\w-]*)', block, re.IGNORECASE)
+        hold_match = re.search(r'\b(?:HOLD|PCHOLD)\s+AS\s+([A-Za-z0-9_][\w-]*)', block, re.IGNORECASE)
 
         if hold_match:
             hold = hold_match.group(1)
@@ -1096,7 +1103,7 @@ def extract_hold_lineage(text, parsed):
         source = match.group(2)
         block = match.group(3)
         hold_match = re.search(
-            r'\bON\s+TABLE\s+(?:PCHOLD|HOLD)(?:\s+AS\s+([A-Za-z_][\w-]*))?(?:\s+FORMAT\s+([A-Za-z0-9_]+))?',
+            r'\bON\s+TABLE\s+(?:PCHOLD|HOLD)(?:\s+AS\s+([A-Za-z0-9_][\w-]*))?(?:\s+FORMAT\s+([A-Za-z0-9_]+))?',
             block,
             re.IGNORECASE
         )
