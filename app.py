@@ -3018,10 +3018,17 @@ st.markdown(
 .kash-table-wrap {
     border: 1px solid #D9DEE7;
     border-radius: 14px;
-    overflow: hidden;
+    overflow: auto;
+    max-height: 640px;
     margin: 14px 0 22px 0;
     box-shadow: 0 8px 24px rgba(17, 24, 39, 0.08);
     background: #FFFFFF;
+}
+
+.kash-table thead th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
 }
 
 .kash-table {
@@ -3647,8 +3654,12 @@ def show_table_or_info(df, message, large=False, height="content"):
         st.info(message)
         return
 
-    # Raw / large tables stay as normal Streamlit tables
-    if large or len(df) > 25:
+    # Raw / very large tables stay as normal Streamlit tables.
+    # Only tables explicitly marked large=True (e.g. huge mapping tables
+    # with hundreds/thousands of rows) or genuinely oversized tables skip
+    # the styled KashMap look — mid-size tables (lineage steps, formulas,
+    # etc. on complex reports) still get the styled, scrollable version.
+    if large or len(df) > 150:
         st.dataframe(
             df,
             use_container_width=True,
@@ -3850,7 +3861,16 @@ def build_start_here_facts(report_row, source_df, lineage_df, join_df, final_df)
     report = str(report_row.get('FEX Name', report_row.get('Report', 'Selected report')) or 'Selected report')
 
     if source_df is not None and not source_df.empty and 'Source Name' in source_df:
-        sources = unique_text_values(source_df['Source Name'].dropna().astype(str).tolist())
+        real_source_df = (
+            source_df[source_df['Notes'] == 'Original report source']
+            if 'Notes' in source_df.columns
+            else source_df
+        )
+        # Fall back to the full source list only if every detected source
+        # turned out to be an intermediate HOLD table (edge case safeguard).
+        if real_source_df.empty:
+            real_source_df = source_df
+        sources = unique_text_values(real_source_df['Source Name'].dropna().astype(str).tolist())
     else:
         sources = split_source_text(report_row.get('Source Tables', ''))
 
@@ -3972,12 +3992,19 @@ def render_source_files_tables(source_df, report_row):
         return
 
     df = source_df.copy()
+    if 'Notes' in df.columns:
+        real_df = df[df['Notes'] == 'Original report source']
+        # Safeguard: if everything got flagged as HOLD-like, fall back to
+        # showing the full list rather than an empty table.
+        if not real_df.empty:
+            df = real_df
     df['Source'] = df['Source Name']
     df['How detected'] = df['FILEDEF / Raw Source Reference'].apply(lambda x: 'FILEDEF' if str(x).strip() else 'Detected from TABLE FILE / DEFINE FILE')
     df['Type'] = df['Detected Source Type']
     df['Role in Report'] = df['Notes'].replace({'Original report source': 'Source table/file'})
     df['Power BI Action'] = df['Source Name'].apply(lambda x: source_role_text(x, report_row.get('SQL View Need')))
     show_table_or_info(df[['Source', 'How detected', 'Type', 'Role in Report', 'Power BI Action']], "No source files/tables were detected.")
+    st.caption("Intermediate HOLD tables created by this report are listed separately below, not in this source list.")
 
 
 def render_hold_lineage_inspector(lineage_df, report_row):
