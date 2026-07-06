@@ -4444,7 +4444,7 @@ def render_drilldown_output_inspector(report_row, final_df, drilldown_df, lineag
         hold_outputs = [x for x in lineage_df['Output Table'].dropna().astype(str).tolist() if x]
     if hold_outputs:
         st.markdown("**Intermediate HOLD outputs:**")
-        st.write(', '.join(dict.fromkeys(hold_outputs[:20])))
+        st.write(', '.join(dict.fromkeys(hold_outputs)))
 
     if final_df is not None and not final_df.empty:
         with st.expander("View final dataset details"):
