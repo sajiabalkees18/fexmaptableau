@@ -4960,7 +4960,6 @@ def render_validation_checklist(report_row, join_df, final_df, drilldown_df=None
             for idx, row in items:
                 st.checkbox(
                     row['Validation Check'],
-                    value=st.session_state.get(checkbox_keys[idx - 1], False),
                     key=checkbox_keys[idx - 1],
                 )
 
@@ -4975,8 +4974,13 @@ def render_validation_checklist(report_row, join_df, final_df, drilldown_df=None
     with reset_col_2:
         if st.button("Reset checklist", key=f"reset_validation_{report_key}", use_container_width=True):
             for key in checkbox_keys:
-                st.session_state[key] = False
-            st.session_state[f"validation_notes_{report_key}"] = ""
+                if key in st.session_state:
+                    del st.session_state[key]
+
+            notes_key = f"validation_notes_{report_key}"
+            if notes_key in st.session_state:
+                del st.session_state[notes_key]
+
             st.rerun()
 
 
