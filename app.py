@@ -1991,10 +1991,9 @@ def build_display_tables(parsed_results, duplicate_records, allowed_program_name
         })
 
         if parsed is None:
-            validation_rows.extend(build_validation_rows_raw(folder, fex_name))
+            validation_rows.extend(build_validation_rows_raw(file_name=fex_name))
         else:
             validation_rows.extend(build_validation_rows_raw(
-                file_path=folder,
                 file_name=fex_name,
                 sql_view_need=sql_view['need'],
                 has_join=bool(parsed.get('join_match_mapping')),
@@ -3686,6 +3685,17 @@ def filter_report_df(df, fex_name, file_path):
     return df[(df[name_col] == fex_name) & (df['File Path'] == file_path)]
 
 
+def filter_validation_df(df, fex_name):
+    if df is None or df.empty:
+        return pd.DataFrame()
+
+    name_col = 'File Name' if 'File Name' in df.columns else 'FEX Name'
+    if name_col not in df.columns:
+        return pd.DataFrame()
+
+    return df[df[name_col] == fex_name]
+
+
 def badge(label, level=''):
     css_class = 'badge'
     if level:
@@ -4900,7 +4910,7 @@ def render_validation_checklist(report_row, join_df, final_df, drilldown_df=None
         st.info("No validation checks were generated for this report.")
         return
 
-    report_key = re.sub(r'[^A-Za-z0-9_]+', '_', f"{report_row.get('File Path', '')}_{report_row.get('FEX Name', '')}")
+    report_key = re.sub(r'[^A-Za-z0-9_]+', '_', str(report_row.get('FEX Name', '')))
     checkbox_keys = [f"validation_{report_key}_{idx}" for idx in range(1, len(rows) + 1)]
 
     completed = sum(1 for key in checkbox_keys if st.session_state.get(key, False))
