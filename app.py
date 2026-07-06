@@ -116,9 +116,10 @@ JOIN_MATCH_HEADERS = [
 JOIN_MATCH_WIDTHS = [42, 30, 18, 28, 32, 28, 32, 24, 24, 90]
 
 VALIDATION_CHECKLIST_HEADERS = [
-    'File Name', 'Check Category', 'Validation Check', 'Trigger Rule',
+    'File Path', 'File Name', 'Check Category', 'Validation Check',
+    'Required', 'Trigger Rule', 'Status', 'Tester Notes',
 ]
-VALIDATION_CHECKLIST_WIDTHS = [30, 26, 90, 36]
+VALIDATION_CHECKLIST_WIDTHS = [42, 30, 26, 90, 14, 36, 18, 50]
 
 def _fill(bg):
     return PatternFill('solid', start_color=bg)
@@ -1814,6 +1815,7 @@ def duplicate_counts(duplicate_records):
 
 
 def build_validation_rows_raw(
+    file_path,
     file_name,
     sql_view_need='',
     has_join=False,
@@ -1825,10 +1827,14 @@ def build_validation_rows_raw(
 
     def add_check(category, check, rule):
         rows.append({
+            'File Path': file_path,
             'File Name': file_name,
             'Check Category': category,
             'Validation Check': check,
+            'Required': 'Yes',
             'Trigger Rule': rule,
+            'Status': 'Pending',
+            'Tester Notes': '',
         })
 
     if sql_view_need == 'Recommended':
@@ -1892,6 +1898,7 @@ def build_validation_rows_raw(
 
 
 def build_validation_rows(report_row, join_df, final_df, drilldown_df=None):
+    file_path = report_row.get('File Path', '')
     file_name = report_row.get('FEX Name', '')
     has_join = join_df is not None and not join_df.empty
     has_match = False
@@ -1905,6 +1912,7 @@ def build_validation_rows(report_row, join_df, final_df, drilldown_df=None):
     has_drilldown = drilldown_df is not None and not drilldown_df.empty
 
     return build_validation_rows_raw(
+        file_path=file_path,
         file_name=file_name,
         sql_view_need=report_row.get('SQL View Need', ''),
         has_join=has_join,
@@ -2842,10 +2850,14 @@ def build_output_workbook_cloud_safe(fex_items, allowed_program_names, matched_p
     if validation_df is not None and not validation_df.empty:
         for _, item in validation_df.iterrows():
             _append_row_values(ws_validation, [
+                item.get('File Path', ''),
                 item.get('File Name', ''),
                 item.get('Check Category', ''),
                 item.get('Validation Check', ''),
+                item.get('Required', 'Yes'),
                 item.get('Trigger Rule', ''),
+                item.get('Status', 'Pending'),
+                item.get('Tester Notes', ''),
             ])
     progress.progress(0.965)
 
@@ -4903,6 +4915,12 @@ def render_validation_checklist(report_row, join_df, final_df, drilldown_df=None
     report_key = re.sub(r'[^A-Za-z0-9_]+', '_', f"{report_row.get('File Path', '')}_{report_row.get('FEX Name', '')}")
     checkbox_keys = [f"validation_{report_key}_{idx}" for idx in range(1, len(rows) + 1)]
 
+    if st.button("Reset checklist", key=f"reset_validation_{report_key}"):
+        for key in checkbox_keys:
+            st.session_state[key] = False
+        st.session_state[f"validation_notes_{report_key}"] = ""
+        st.rerun()
+
     completed = sum(1 for key in checkbox_keys if st.session_state.get(key, False))
     total = len(rows)
     progress_value = completed / total if total else 0
@@ -4948,26 +4966,30 @@ def render_validation_checklist(report_row, join_df, final_df, drilldown_df=None
         with st.container(border=True):
             st.markdown(f"**{category}**")
             for idx, row in items:
+                help_text = f"Rule: {row.get('Trigger Rule', '')}"
                 st.checkbox(
                     row['Validation Check'],
                     value=st.session_state.get(checkbox_keys[idx - 1], False),
                     key=checkbox_keys[idx - 1],
+                    help=help_text,
                 )
 
     st.text_area(
-        "Validation notes",
+        "Tester notes / issues found",
         key=f"validation_notes_{report_key}",
         placeholder="Example: WebFOCUS row count = 12,450; Power BI row count = 12,450. Totals matched.",
         height=110,
     )
 
-    reset_col_1, reset_col_2 = st.columns([0.78, 0.22])
-    with reset_col_2:
-        if st.button("Reset checklist", key=f"reset_validation_{report_key}", use_container_width=True):
-            for key in checkbox_keys:
-                st.session_state[key] = False
-            st.session_state[f"validation_notes_{report_key}"] = ""
-            st.rerun()
+    checklist_df = pd.DataFrame(rows)
+    st.download_button(
+        "Download this report's validation checklist",
+        data=checklist_df.to_csv(index=False).encode('utf-8'),
+        file_name=f"validation_checklist_{report_row.get('FEX Name', 'report')}.csv",
+        mime="text/csv",
+        key=f"download_validation_{report_key}",
+        use_container_width=True,
+    )
 
 
 def render_sources_hold_combined(source_df, lineage_df, report_row):
