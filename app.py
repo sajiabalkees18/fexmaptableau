@@ -463,7 +463,7 @@ Return ONLY strict JSON (no markdown fences, no prose outside the JSON) with exa
 - "executive_summary": 2-3 sentences in plain language, naming the real source/output tables given in the input.
 - "sql_view_plan": {"select_fields": [...], "risks": [...]}. select_fields must be a short realistic list of fields likely needed in the final view based on the input (not "*"). risks must reference the actual tables/joins/mappings given, not generic advice.
 - "power_query_steps": array of short imperative steps that name real tables/fields from the input.
-- "dax_measures": array of {"name": "...", "dax": "..."} for the numeric_measure_candidates given, using final_output_table as the table name in the DAX.
+- "dax_measures": array of {"name": "...", "dax": "..."} for the numeric_measure_candidates given, using final_output_table as the table name in the DAX. IMPORTANT: "dax" must contain ONLY the expression body (e.g. "SUM(table[field])"), never repeating "name =" inside it — the caller will prepend "{name} =" itself.
 - "relationships": array of {"from": "...", "to": "...", "note": "..."} built from the joins given. Every entry in high_risk_joins must appear here with a note explaining the specific risk (MATCH FILE OLD/NEW/AFTER/MORE behavior, or JOIN TO ALL cardinality).
 - "priority_checklist": 5 to 8 items, ordered most-risky first. Prioritize: duplicate/ambiguous table names, MATCH FILE logic, any flagged_large_filters (suggest a parameter/lookup table instead), any mapping_tables with flag_large true, then general row-count/total validation last.
 
@@ -563,7 +563,13 @@ def render_ai_build_plan(report_row, source_df, lineage_df, join_df, filter_df, 
         st.info("No DAX measure candidates returned.")
     for measure in dax_measures:
         name = measure.get('name', 'Measure')
-        dax = measure.get('dax', '')
+        dax = measure.get('dax', '').strip()
+        # Defensive cleanup: if the model still echoed "name =" inside the
+        # expression body despite the prompt instruction, strip it so the
+        # rendered code block doesn't show the measure name twice.
+        prefix = f"{name} ="
+        if dax.startswith(prefix):
+            dax = dax[len(prefix):].strip()
         st.code(f"{name} =\n{dax}", language='DAX')
 
     st.markdown("#### Relationships")
