@@ -3966,59 +3966,6 @@ def render_start_here(report_row, source_df, lineage_df, join_df, final_df):
     )
 
 
-def render_source_output_flow(report_row, source_df, lineage_df, join_df, final_df):
-    sources = source_df['Source Name'].dropna().astype(str).tolist() if not source_df.empty else []
-    final_name = final_df.iloc[0]['Recommended Final Dataset'] if final_df is not None and not final_df.empty else 'Final report dataset'
-    hold_outputs = []
-    if lineage_df is not None and not lineage_df.empty and 'Output Table' in lineage_df:
-        hold_outputs = [x for x in lineage_df['Output Table'].dropna().astype(str).tolist() if x]
-
-    st.markdown("**Step 1 - Source tables**")
-    st.write(f"The report starts from {', '.join(sources[:8]) if sources else 'the detected WebFOCUS source tables/files'}.")
-
-    st.markdown("**Step 2 - WebFOCUS temporary datasets**")
-    if hold_outputs:
-        st.write(f"The report creates HOLD datasets such as {', '.join(hold_outputs[:10])}.")
-    else:
-        st.write("No named HOLD/intermediate datasets were detected.")
-
-    st.markdown("**Step 3 - Join / Match logic**")
-    if join_df is not None and not join_df.empty:
-        st.write("The report combines prepared datasets using JOIN and/or MATCH FILE logic.")
-    else:
-        st.write("No JOIN/MATCH logic was detected.")
-
-    st.markdown("**Step 4 - Final dataset**")
-    st.write(f"The prepared output becomes `{final_name}`.")
-
-    st.markdown("**Step 5 - Power BI direction**")
-    if report_row.get('SQL View Need') == 'Recommended':
-        st.write(f"Create `{sql_view_name(report_row)}` as a SQL view, then connect Power BI to it.")
-    else:
-        st.write("Use Power Query to recreate the source shaping and then build the Power BI visual.")
-
-    lines = []
-    lines.extend(sources or ['Source files / tables'])
-    lines.append('   ↓')
-    lines.append('WebFOCUS HOLD steps' if hold_outputs else 'WebFOCUS report logic')
-    if hold_outputs:
-        lines.append('   ↓')
-        lines.extend([f"Intermediate dataset: {item}" for item in hold_outputs[:12]])
-    if join_df is not None and not join_df.empty:
-        lines.append('   ↓')
-        lines.append('JOIN / MATCH logic')
-    lines.append('   ↓')
-    lines.append(final_name)
-
-    with st.expander("View raw technical flow"):
-        st.code('\n'.join(lines), language='text')
-    with st.expander("Show lineage evidence"):
-      show_table_or_info(
-        lineage_df,
-        "No HOLD lineage steps found for this report.",
-        large=True,
-    )
-
 def render_source_files_tables(source_df, report_row):
     if source_df is None or source_df.empty:
         st.info("No source files/tables were detected.")
@@ -4369,17 +4316,6 @@ def render_sql_view_recommendation_inspector(report_row, source_df, lineage_df, 
     st.write(f"**Recommended SQL View Name:** `{view_name}`")
     st.write("**Preferred:** create this as a database view, then connect Power BI to the view.")
     st.write("**Alternative:** paste the final reviewed SELECT query into Power BI native SQL query if database permissions do not allow creating views.")
-    st.write("**What should go into the SQL view:**")
-    st.write("1. Source table loading")
-    st.write("2. HOLD-step equivalent logic")
-    st.write("3. JOIN/MATCH logic")
-    st.write("4. Row-level calculated columns")
-    st.write("5. Fixed filters")
-    st.write("**What should stay in Power BI:**")
-    st.write("1. Final column naming")
-    st.write("2. Report page/table visual")
-    st.write("3. Slicers")
-    st.write("4. DAX measures only if totals/KPIs are needed")
 
     st.subheader("SQL CTE Outline")
     st.code(build_sql_cte_outline(source_df, lineage_df, join_df, report_row), language='text')
@@ -4582,6 +4518,13 @@ def render_dax_inspector(report_row, field_df, formula_df):
     for field in list(dict.fromkeys(candidates))[:8]:
         measure_name = infer_dax_measure_name(field)
         st.code(f"{measure_name} =\nSUM ( {final_table}[{field}] )", language='DAX')
+
+
+def render_data_model_and_dax_inspector(report_row, source_df, mapping_df, field_df, formula_df):
+    st.subheader("Data Model")
+    render_data_model_inspector(report_row, source_df, mapping_df)
+    st.subheader("DAX")
+    render_dax_inspector(report_row, field_df, formula_df)
 
 
 def render_visuals_inspector(report_row, final_df, field_df):
@@ -4997,6 +4940,12 @@ def render_sources_hold_combined(source_df, lineage_df, report_row):
 )
     st.subheader("HOLD / Temporary Datasets")
     render_hold_lineage_inspector(lineage_df, report_row)
+    with st.expander("Show lineage evidence"):
+        show_table_or_info(
+            lineage_df,
+            "No HOLD lineage steps found for this report.",
+            large=True,
+        )
 
 
 def render_joins_filters_combined(join_df, filter_df, report_row):
@@ -5039,12 +4988,14 @@ def render_filters_tab(filter_df):
 
 
 def render_power_bi_build_plan(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df, drilldown_df=None):
-    sql_tab, pq_tab, model_tab, dax_tab, visual_tab = st.tabs([
+    st.info("The full evidence workbook is available from the Download Full Excel Report button.")
+
+    sql_tab, pq_tab, model_dax_tab, visual_tab, validation_tab = st.tabs([
         "SQL View",
         "Power Query",
-        "Data Model",
-        "DAX",
+        "Data Model & DAX",
         "Visuals",
+        "Validation",
     ])
 
     with sql_tab:
@@ -5053,17 +5004,14 @@ def render_power_bi_build_plan(report_row, source_df, lineage_df, join_df, filte
     with pq_tab:
         render_power_query_inspector(report_row)
 
-    with model_tab:
-        render_data_model_inspector(report_row, source_df, mapping_df)
-
-    with dax_tab:
-        render_dax_inspector(report_row, field_df, formula_df)
+    with model_dax_tab:
+        render_data_model_and_dax_inspector(report_row, source_df, mapping_df, field_df, formula_df)
 
     with visual_tab:
         render_visuals_inspector(report_row, final_df, field_df)
 
-    with st.expander("Show rule-based build plan evidence"):
-        st.info("The full evidence workbook is available from the Download Full Excel Report button.")
+    with validation_tab:
+        render_validation_checklist(report_row, join_df, final_df, drilldown_df)
 
 
 def render_output_drilldowns_combined(report_row, final_df, drilldown_df, lineage_df):
@@ -5236,38 +5184,30 @@ if analysis_result:
 
                 report_tabs = st.tabs([
                     "Start Here",
-                    "Data Flow",
                     "Sources & HOLD",
                     "Joins, Filters & Parameters",
                     "Calculations / Mappings",
                     "Output & Drilldowns",
                     "Power BI Build Plan",
-                    "Validation",
                 ])
 
                 with report_tabs[0]:
                     render_start_here(report_row, source_df, lineage_df, join_df, final_df)
 
                 with report_tabs[1]:
-                    render_source_output_flow(report_row, source_df, lineage_df, join_df, final_df)
-
-                with report_tabs[2]:
                     render_sources_hold_combined(source_df, lineage_df, report_row)
 
-                with report_tabs[3]:
+                with report_tabs[2]:
                     render_joins_filters_combined(join_df, filter_df, report_row)
 
-                with report_tabs[4]:
+                with report_tabs[3]:
                     render_calculations_mappings_inspector(formula_df, mapping_df)
 
-                with report_tabs[5]:
+                with report_tabs[4]:
                     render_output_drilldowns_combined(report_row, final_df, drilldown_df, lineage_df)
 
-                with report_tabs[6]:
+                with report_tabs[5]:
                     render_power_bi_build_plan(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df, drilldown_df)
-
-                with report_tabs[7]:
-                    render_validation_checklist(report_row, join_df, final_df, drilldown_df)
 
         if errors:
             st.warning(f"{len(errors)} file(s) had errors.")
