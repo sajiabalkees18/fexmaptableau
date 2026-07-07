@@ -465,33 +465,14 @@ Return ONLY strict JSON (no markdown fences, no prose outside the JSON) with exa
 - "power_query_steps": array of short imperative steps that name real tables/fields from the input.
 - "dax_measures": array of {"name": "...", "dax": "..."} for the numeric_measure_candidates given, using final_output_table as the table name in the DAX. IMPORTANT: "dax" must contain ONLY the expression body (e.g. "SUM(table[field])"), never repeating "name =" inside it — the caller will prepend "{name} =" itself.
 - "relationships": array of {"from": "...", "to": "...", "note": "..."} built from the joins given. Every entry in high_risk_joins must appear here with a note explaining the specific risk (MATCH FILE OLD/NEW/AFTER/MORE behavior, or JOIN TO ALL cardinality).
-- "priority_checklist": 5 to 8 items, ordered most-risky first. Prioritize: duplicate/ambiguous table names, MATCH FILE logic, any flagged_large_filters (suggest a parameter/lookup table instead), any mapping_tables with flag_large true, then general row-count/total validation last.
+- "priority_checklist": 5 to 8 items, ordered most-risky first. Prioritize: duplicate/ambiguous table names, MATCH FILE logic, any large hardcoded value-exclusion filters (suggest a parameter/lookup table instead), any oversized mapping/lookup tables, then general row-count/total validation last.
 
 Rules:
 - Never invent table or field names that are not present in the input JSON.
 - If a section has no supporting input, return an empty array for it rather than guessing or padding with generic text.
 - Be specific and concrete; avoid boilerplate phrases like "verify data types" unless tied to a named field.
+- Never reference the input JSON's own key names (e.g. "flagged_large_filters", "high_risk_joins", "hold_staging_steps") inside any user-facing text. Describe what they mean in plain English instead — e.g. say "the SO_NBR exclusion filter" or "the AOP3-to-DSALE MATCH FILE step", not the field name that held that data.
 """
-
-
-def _extract_response_text(response):
-    """Best-effort text extraction across Responses API shapes. Some SDK
-    versions/models expose .output_text directly; others require walking
-    response.output[].content[].text. Returns '' if nothing is found."""
-    text = getattr(response, 'output_text', '') or ''
-    if text.strip():
-        return text
-
-    try:
-        chunks = []
-        for item in getattr(response, 'output', []) or []:
-            for content in getattr(item, 'content', []) or []:
-                piece = getattr(content, 'text', None)
-                if piece:
-                    chunks.append(piece)
-        return '\n'.join(chunks)
-    except Exception:
-        return ''
 
 
 def generate_ai_build_plan(client, model, payload):
@@ -507,18 +488,11 @@ def generate_ai_build_plan(client, model, payload):
                 {"role": "user", "content": user_prompt},
             ],
             temperature=0.1,
-            # Reasoning-capable models spend part of this budget on internal
-            # reasoning before writing the visible JSON answer. A tight cap
-            # here silently truncates the JSON mid-string, which is why this
-            # was set much higher than the ~200-400 tokens the JSON itself
-            # needs.
-            max_output_tokens=4000,
+            max_output_tokens=1400,
         )
-        raw_text = _extract_response_text(response)
-        data = parse_llm_json(raw_text)
+        data = parse_llm_json(response.output_text)
         if not data:
-            preview = raw_text.strip()[:300] if raw_text.strip() else '(empty response — likely truncated by the token limit or a refusal)'
-            return {'error': f'Model did not return parseable JSON. Raw output preview: {preview}'}
+            return {'error': 'Model did not return parseable JSON.'}
         return data
     except Exception as e:
         return {'error': f'LLM error: {e}'}
