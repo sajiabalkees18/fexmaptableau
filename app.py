@@ -461,17 +461,18 @@ You receive a compact structured JSON summary of one already-parsed report (sour
 
 Return ONLY strict JSON (no markdown fences, no prose outside the JSON) with exactly these keys:
 - "executive_summary": 2-3 sentences in plain language, naming the real source/output tables given in the input.
-- "sql_view_plan": {"select_fields": [...], "risks": [...]}. select_fields must be a short realistic list of fields likely needed in the final view based on the input (not "*"). risks must reference the actual tables/joins/mappings given, not generic advice.
-- "power_query_steps": array of short imperative steps that name real tables/fields from the input.
+- "sql_view_plan": {"select_fields": [...], "risks": [...]}. select_fields must be a short realistic list of fields likely needed in the final view based on the input (not "*"). risks: at most 5 items, one sentence each, referencing actual tables/joins/mappings given.
+- "power_query_steps": at most 10 short imperative steps naming real tables/fields. If there are more staging steps than that in the input, cover the distinct/notable ones and summarize the rest in one combined step (e.g. "Merge the remaining 6 lookup tables using the same WO_NBR-style keys.").
 - "dax_measures": array of {"name": "...", "dax": "..."} for the numeric_measure_candidates given, using final_output_table as the table name in the DAX. IMPORTANT: "dax" must contain ONLY the expression body (e.g. "SUM(table[field])"), never repeating "name =" inside it — the caller will prepend "{name} =" itself.
-- "relationships": array of {"from": "...", "to": "...", "note": "..."} built from the joins given. Every entry in high_risk_joins must appear here with a note explaining the specific risk (MATCH FILE OLD/NEW/AFTER/MORE behavior, or JOIN TO ALL cardinality).
-- "priority_checklist": 5 to 8 items, ordered most-risky first. Prioritize: duplicate/ambiguous table names, MATCH FILE logic, any large hardcoded value-exclusion filters (suggest a parameter/lookup table instead), any oversized mapping/lookup tables, then general row-count/total validation last.
+- "relationships": at most 10 entries of {"from": "...", "to": "...", "note": "..."}. Every entry in high_risk_joins must appear here with a one-sentence note on the specific risk (MATCH FILE OLD/NEW/AFTER/MORE behavior, or JOIN TO ALL cardinality). For ordinary joins beyond that, include only the most notable few individually and summarize the rest in one combined entry (e.g. from: "various", to: "various", note: "8 additional standard joins on WO_NBR-style keys with no unusual risk.") rather than one entry per join.
+- "priority_checklist": 5 to 8 items, ordered most-risky first, one sentence each. Prioritize: duplicate/ambiguous table names, MATCH FILE logic, any large hardcoded value-exclusion filters (suggest a parameter/lookup table instead), any oversized mapping/lookup tables, then general row-count/total validation last.
 
 Rules:
 - Never invent table or field names that are not present in the input JSON.
 - If a section has no supporting input, return an empty array for it rather than guessing or padding with generic text.
 - Be specific and concrete; avoid boilerplate phrases like "verify data types" unless tied to a named field.
 - Never reference the input JSON's own key names (e.g. "flagged_large_filters", "high_risk_joins", "hold_staging_steps") inside any user-facing text. Describe what they mean in plain English instead — e.g. say "the SO_NBR exclusion filter" or "the AOP3-to-DSALE MATCH FILE step", not the field name that held that data.
+- The whole response must stay well under the output token budget even for reports with many joins/staging steps — this matters more than exhaustive per-item coverage. When in doubt, summarize routine items collectively and spend the detail budget only on the genuinely risky ones.
 """
 
 
@@ -509,16 +510,32 @@ def generate_ai_build_plan(client, model, payload):
             ],
             temperature=0.1,
             # Reasoning-capable models spend part of this budget on internal
-            # reasoning before writing the visible JSON answer. A tight cap
-            # here silently truncates the JSON mid-string, which is why this
-            # is set much higher than the ~200-400 tokens the JSON itself
-            # needs.
-            max_output_tokens=4000,
+            # reasoning before writing the visible JSON answer, and the
+            # prompt now caps section lengths too — but raise this further
+            # as a second layer of defense for very complex reports (many
+            # joins/HOLD steps) that still generate a lot of text.
+            max_output_tokens=6000,
         )
         raw_text = _extract_response_text(response)
         data = parse_llm_json(raw_text)
         if not data:
-            preview = raw_text.strip()[:300] if raw_text.strip() else '(empty response — likely truncated by the token limit or a refusal)'
+            # Check the Responses API's own truncation signal, when present,
+            # instead of only inferring truncation from a text preview.
+            status = getattr(response, 'status', None)
+            incomplete_details = getattr(response, 'incomplete_details', None)
+            incomplete_reason = getattr(incomplete_details, 'reason', None) if incomplete_details else None
+
+            if status == 'incomplete' and incomplete_reason == 'max_output_tokens':
+                return {
+                    'error': (
+                        'The model response was cut off by the token limit before finishing '
+                        'the JSON (confirmed by the API). This report likely has more joins/HOLD '
+                        'steps than usual — try Regenerate; if it keeps happening, this report may '
+                        'need the token budget raised further in the code.'
+                    )
+                }
+
+            preview = raw_text.strip()[:300] if raw_text.strip() else '(empty response — likely a refusal or an unrecognized response shape)'
             return {'error': f'Model did not return parseable JSON. Raw output preview: {preview}'}
         return data
     except Exception as e:
