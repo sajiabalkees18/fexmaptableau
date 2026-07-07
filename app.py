@@ -474,6 +474,26 @@ Rules:
 """
 
 
+def _extract_response_text(response):
+    """Best-effort text extraction across Responses API shapes. Some SDK
+    versions/models expose .output_text directly; others require walking
+    response.output[].content[].text. Returns '' if nothing is found."""
+    text = getattr(response, 'output_text', '') or ''
+    if text.strip():
+        return text
+
+    try:
+        chunks = []
+        for item in getattr(response, 'output', []) or []:
+            for content in getattr(item, 'content', []) or []:
+                piece = getattr(content, 'text', None)
+                if piece:
+                    chunks.append(piece)
+        return '\n'.join(chunks)
+    except Exception:
+        return ''
+
+
 def generate_ai_build_plan(client, model, payload):
     """Single on-demand API call. Returns a dict matching the schema in
     AI_BUILD_PLAN_SYSTEM_PROMPT, or a dict with an 'error' key on failure."""
@@ -487,11 +507,18 @@ def generate_ai_build_plan(client, model, payload):
                 {"role": "user", "content": user_prompt},
             ],
             temperature=0.1,
-            max_output_tokens=1400,
+            # Reasoning-capable models spend part of this budget on internal
+            # reasoning before writing the visible JSON answer. A tight cap
+            # here silently truncates the JSON mid-string, which is why this
+            # was set much higher than the ~200-400 tokens the JSON itself
+            # needs.
+            max_output_tokens=4000,
         )
-        data = parse_llm_json(response.output_text)
+        raw_text = _extract_response_text(response)
+        data = parse_llm_json(raw_text)
         if not data:
-            return {'error': 'Model did not return parseable JSON.'}
+            preview = raw_text.strip()[:300] if raw_text.strip() else '(empty response — likely truncated by the token limit or a refusal)'
+            return {'error': f'Model did not return parseable JSON. Raw output preview: {preview}'}
         return data
     except Exception as e:
         return {'error': f'LLM error: {e}'}
