@@ -372,18 +372,24 @@ def build_ai_build_plan_payload(report_row, source_df, lineage_df, join_df, filt
         real = source_df[source_df.get('Notes', '') == 'Original report source'] if 'Notes' in source_df.columns else source_df
         sources = unique_text_values(real['Source Name'].dropna().astype(str).tolist())[:20]
 
-    hold_steps = []
+    hold_steps_all = []
     if lineage_df is not None and not lineage_df.empty:
         for _, row in lineage_df.sort_values('Step #').iterrows():
             output_table = str(row.get('Output Table', '') or '').strip()
             if not output_table:
                 continue
-            hold_steps.append({
+            hold_steps_all.append({
                 'table': output_table,
                 'does': str(row.get('What Happens In This Step', ''))[:80],
                 'keys': str(row.get('Key Fields / BY / ACROSS', ''))[:60],
             })
-    hold_steps = hold_steps[:30]
+    total_hold_steps = len(hold_steps_all)
+    # Cap what we actually send — a report with many HOLD steps was still
+    # producing responses too large for the token budget even with the
+    # prompt's conciseness instructions, because the model felt obliged to
+    # cover everything it was given. Capping the input itself is more
+    # reliable than only asking the model to summarize.
+    hold_steps = hold_steps_all[:15]
 
     joins = []
     high_risk_joins = []
@@ -395,10 +401,16 @@ def build_ai_build_plan_payload(report_row, source_df, lineage_df, join_df, filt
                 'left': f"{row.get('From Table', '')}[{row.get('From Key', '')}]",
                 'right': f"{row.get('To Table', '')}[{row.get('To Key', '')}]",
             }
-            joins.append(entry)
             join_mode = str(row.get('WebFOCUS Join Mode', '')).upper()
             if mapping_type == 'MATCH FILE' or join_mode == 'JOIN TO ALL':
                 high_risk_joins.append({**entry, 'raw': str(row.get('Raw WebFOCUS Statement', ''))[:200]})
+            else:
+                joins.append(entry)
+    total_joins = len(joins) + len(high_risk_joins)
+    # Same reasoning as hold_steps: cap the ordinary (non-high-risk) joins we
+    # send, since high_risk_joins must always be covered in full and already
+    # tend to be a small subset.
+    joins = joins[:12]
 
     filter_summary = []
     flagged_filters = []
@@ -424,14 +436,16 @@ def build_ai_build_plan_payload(report_row, source_df, lineage_df, join_df, filt
             for part in ftype.split(' + '):
                 formula_type_counts[part] = formula_type_counts.get(part, 0) + 1
 
-    mapping_tables = []
+    mapping_tables_all = []
     if mapping_df is not None and not mapping_df.empty and 'Mapping Table Name' in mapping_df.columns:
         for name, group in mapping_df.groupby('Mapping Table Name'):
-            mapping_tables.append({
+            mapping_tables_all.append({
                 'name': name,
                 'rows': len(group),
                 'flag_large': len(group) > 100,
             })
+    total_mapping_tables = len(mapping_tables_all)
+    mapping_tables = mapping_tables_all[:10]
 
     final_shape = ''
     final_output = ''
@@ -446,12 +460,15 @@ def build_ai_build_plan_payload(report_row, source_df, lineage_df, join_df, filt
         'output_type': str(report_row.get('Output Format', '')),
         'sources': sources,
         'hold_staging_steps': hold_steps,
+        'total_hold_staging_steps': total_hold_steps,
         'joins': joins,
+        'total_ordinary_joins': total_joins - len(high_risk_joins),
         'high_risk_joins': high_risk_joins,
         'filters_sample': filter_summary,
         'flagged_large_filters': flagged_filters,
         'formula_type_counts': formula_type_counts,
         'mapping_tables': mapping_tables,
+        'total_mapping_tables': total_mapping_tables,
         'numeric_measure_candidates': _numeric_measure_candidates(field_df),
     }
 
@@ -462,9 +479,9 @@ You receive a compact structured JSON summary of one already-parsed report (sour
 Return ONLY strict JSON (no markdown fences, no prose outside the JSON) with exactly these keys:
 - "executive_summary": 2-3 sentences in plain language, naming the real source/output tables given in the input.
 - "sql_view_plan": {"select_fields": [...], "risks": [...]}. select_fields must be a short realistic list of REAL table/column names likely needed in the final view (not "*"). Never include WebFOCUS parameter tokens (anything starting with "&", e.g. "&PARAMETER", "&DATEYYMD") in select_fields — those are runtime substitution values used in filter logic, not selectable columns; mention them in risks or power_query_steps instead if relevant. risks: at most 5 items, one sentence each, referencing actual tables/joins/mappings given.
-- "power_query_steps": at most 10 short imperative steps naming real tables/fields. If there are more staging steps than that in the input, cover the distinct/notable ones and summarize the rest in one combined step (e.g. "Merge the remaining 6 lookup tables using the same WO_NBR-style keys.").
+- "power_query_steps": at most 10 short imperative steps naming real tables/fields. hold_staging_steps may be truncated from total_hold_staging_steps — if total_hold_staging_steps is larger than the list given, cover the distinct/notable ones shown and add one combined step referencing the accurate remaining count (e.g. if total_hold_staging_steps is 27 and 15 are shown, say "Apply the same staging pattern to the remaining 12 HOLD steps.").
 - "dax_measures": array of {"name": "...", "dax": "..."} for the numeric_measure_candidates given. For the table name inside the DAX expression, substitute the actual value provided in this payload's final_output_table field (e.g. if final_output_table is "final_Ncrdet", write "SUM(final_Ncrdet[field])") — never write the literal characters "final_output_table" itself, that is only the payload's field name, not a value to copy. IMPORTANT: "dax" must contain ONLY the expression body (e.g. "SUM(table[field])"), never repeating "name =" inside it — the caller will prepend "{name} =" itself.
-- "relationships": at most 10 entries of {"from": "...", "to": "...", "note": "..."}. Every entry in high_risk_joins must appear here with a one-sentence note on the specific risk (MATCH FILE OLD/NEW/AFTER/MORE behavior, or JOIN TO ALL cardinality). For ordinary joins beyond that, include only the most notable few individually and summarize the rest in one combined entry (e.g. from: "various", to: "various", note: "8 additional standard joins on WO_NBR-style keys with no unusual risk.") rather than one entry per join.
+- "relationships": at most 10 entries of {"from": "...", "to": "...", "note": "..."}. Every entry in high_risk_joins must appear here with a one-sentence note on the specific risk (MATCH FILE OLD/NEW/AFTER/MORE behavior, or JOIN TO ALL cardinality). The joins array may be truncated from total_ordinary_joins — include only the most notable few of the ordinary joins shown individually, and summarize the rest using the accurate remaining count (e.g. if total_ordinary_joins is 12 and 5 are shown individually, one entry with from: "various", to: "various", note: "7 additional standard joins on similar keys with no unusual risk.").
 - "priority_checklist": 5 to 8 items, ordered most-risky first, one sentence each. Prioritize: duplicate/ambiguous table names, MATCH FILE logic, any large hardcoded value-exclusion filters (suggest a parameter/lookup table instead), any oversized mapping/lookup tables, then general row-count/total validation last.
 
 Rules:
@@ -509,12 +526,11 @@ def generate_ai_build_plan(client, model, payload):
                 {"role": "user", "content": user_prompt},
             ],
             temperature=0.1,
-            # Reasoning-capable models spend part of this budget on internal
-            # reasoning before writing the visible JSON answer, and the
-            # prompt now caps section lengths too — but raise this further
-            # as a second layer of defense for very complex reports (many
-            # joins/HOLD steps) that still generate a lot of text.
-            max_output_tokens=6000,
+            # The payload itself is now capped (hold_staging_steps, joins,
+            # mapping_tables) and the prompt caps section lengths too — but
+            # raise this further still as a second layer of defense for
+            # unusually verbose responses.
+            max_output_tokens=8000,
         )
         raw_text = _extract_response_text(response)
         data = parse_llm_json(raw_text)
