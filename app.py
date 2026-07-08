@@ -542,7 +542,7 @@ GROUNDING RULE (most important rule in this prompt): every table name, field nam
 
 Return ONLY strict JSON (no markdown fences, no prose outside the JSON) with exactly these keys:
 - "executive_summary": 2-3 sentences in plain language, naming the real source/output tables given in the input.
-- "expected_grain": one sentence stating what a single row in the final output table represents, inferred from the BY/key fields across the staging and join data given. If "across_detected" is true, the grain sentence MUST describe the output as a crosstab/matrix pivoted on the value of "across_field" (e.g. "one row per <key fields>, with one column per <across_field> value") — never describe a report with across_detected=true as a simple flat/long table. If the grain cannot be reasonably inferred from the input, say exactly "Grain requires manual confirmation" rather than guessing.
+- "expected_grain": one sentence stating what a single row in the final output table represents, inferred from the BY/key fields across the staging and join data given. Name the actual field(s) from the input (e.g. "one row per SO_NBR + WO_NBR combination"). Never use vague placeholder phrasing like "the relevant key fields", "relevant fields", "key fields in the final output", or "appropriate fields" — those are not answers, they are hedges. If "across_detected" is true, the grain sentence MUST describe the output as a crosstab/matrix pivoted on the value of "across_field" (e.g. "one row per <named key fields>, with one column per <across_field> value") — never describe a report with across_detected=true as a simple flat/long table. If the grain truly cannot be tied to named fields in the input, say exactly "Grain requires manual confirmation" rather than writing a vague sentence that sounds like an answer but names nothing.
 - "recommended_build_layers": array of {"layer": "...", "use_for": "...", "reason": "..."}. layer must be one of: "SQL View", "Power Query", "Data Model Relationship", "DAX", "Manual Review". Cover only the layers actually relevant to this report's input — do not pad with layers that have nothing to do with what was given. If across_detected is true, one entry's use_for/reason must explicitly address unpivoting the crosstab (e.g. in Power Query) so it can be modeled as rows rather than columns.
 - "sql_view_plan": {"select_fields": [...], "risks": [...]}. select_fields must be a short realistic list of REAL table/column names likely needed in the final view (not "*"), and every field listed must appear somewhere else in the input JSON (sources, hold_staging_steps, joins, numeric_measure_candidates, etc) — never introduce a field name that isn't traceable to the input. Never include WebFOCUS parameter tokens (anything starting with "&", e.g. "&PARAMETER", "&DATEYYMD") in select_fields — those are runtime substitution values used in filter logic, not selectable columns; mention them in risks or power_query_steps instead if relevant. risks: at most 5 items, one sentence each, referencing actual tables/joins/mappings given.
 - "power_query_steps": at most 8 items. Do NOT restate or number through the staging/HOLD chain — the user already sees the exact, complete, ordered staging chain summarized in hold_staging_steps and does not need it repeated verbatim. Only include steps that need special handling beyond a simple load+filter: converting a hardcoded exclusion list to a lookup table, unpivoting an ACROSS/crosstab result back into rows, handling a MATCH FILE step's key mismatch, or similar non-obvious transformations tied to specific tables/fields in the input.
@@ -583,9 +583,97 @@ def _extract_response_text(response):
         return ''
 
 
+# Phrases that sound like an answer but name no actual field — the model
+# sometimes writes these instead of either naming real fields or using the
+# exact "Grain requires manual confirmation" fallback. Checked case-insensitively.
+_GRAIN_HEDGE_PHRASES = [
+    'the relevant key field',
+    'relevant key field',
+    'relevant field',
+    'key fields in the final output',
+    'appropriate field',
+    'the necessary field',
+    'applicable field',
+]
+_GRAIN_FALLBACK_TEXT = 'grain requires manual confirmation'
+
+
+def _grain_is_vague_hedge(grain_text):
+    """True if the model wrote a hedge phrase instead of naming real fields
+    or using the exact fallback sentence."""
+    text = str(grain_text or '').strip().lower()
+    if not text:
+        return False
+    if text == _GRAIN_FALLBACK_TEXT:
+        return False
+    return any(phrase in text for phrase in _GRAIN_HEDGE_PHRASES)
+
+
+def _count_high_risk_joins_covered(data, payload):
+    """Counts how many of the payload's high_risk_joins appear to be
+    represented in the model's relationships output. Matching is loose
+    (by table name substring) since the model rephrases field brackets —
+    this is a sanity cross-check, not an exact-match requirement."""
+    high_risk = payload.get('high_risk_joins') or []
+    relationships = data.get('relationships') or []
+    if not high_risk:
+        return 0, 0
+
+    rel_text_blob = ' '.join(
+        f"{r.get('from', '')} {r.get('to', '')} {r.get('note', '')}".upper()
+        for r in relationships
+        if isinstance(r, dict)
+    )
+
+    covered = 0
+    for join in high_risk:
+        left_table = str(join.get('left', '')).split('[')[0].strip().upper()
+        right_table = str(join.get('right', '')).split('[')[0].strip().upper()
+        if (left_table and left_table in rel_text_blob) or (right_table and right_table in rel_text_blob):
+            covered += 1
+
+    return covered, len(high_risk)
+
+
+def validate_ai_build_plan_result(data, payload):
+    """Lightweight post-generation grounding check. Does not block or alter
+    the result — just attaches a list of warning strings under
+    '_validation_warnings' so the UI can flag anything the model may have
+    gotten wrong (a vague grain hedge, or a high-risk join dropped from the
+    relationships table) without silently trusting the first response."""
+    warnings = []
+
+    grain = data.get('expected_grain', '')
+    if _grain_is_vague_hedge(grain):
+        warnings.append(
+            f"Expected grain looks like a vague hedge rather than a real answer: \"{grain}\". "
+            "It should either name the actual key fields or say exactly "
+            "\"Grain requires manual confirmation\"."
+        )
+
+    covered, total = _count_high_risk_joins_covered(data, payload)
+    if total and covered < total:
+        warnings.append(
+            f"Only {covered} of {total} high-risk joins/MATCH FILE steps detected in the source "
+            "appear to be reflected in the Relationships table below — check the raw Join Match "
+            "sheet for the ones that may be missing."
+        )
+
+    workload = data.get('estimated_workload_reduction') or {}
+    if workload.get('value') and not str(workload.get('basis', '')).strip():
+        warnings.append(
+            "The workload reduction estimate has no stated basis — treat the percentage as "
+            "unverified until a reason is given."
+        )
+
+    return warnings
+
+
 def generate_ai_build_plan(client, model, payload):
     """Single on-demand API call. Returns a dict matching the schema in
-    AI_BUILD_PLAN_SYSTEM_PROMPT, or a dict with an 'error' key on failure."""
+    AI_BUILD_PLAN_SYSTEM_PROMPT, or a dict with an 'error' key on failure.
+    On success, also runs validate_ai_build_plan_result and attaches any
+    warnings under '_validation_warnings' rather than failing silently."""
     user_prompt = json.dumps(payload, ensure_ascii=False)
 
     try:
@@ -623,6 +711,8 @@ def generate_ai_build_plan(client, model, payload):
 
             preview = raw_text.strip()[:300] if raw_text.strip() else '(empty response — likely a refusal or an unrecognized response shape)'
             return {'error': f'Model did not return parseable JSON. Raw output preview: {preview}'}
+
+        data['_validation_warnings'] = validate_ai_build_plan_result(data, payload)
         return data
     except Exception as e:
         return {'error': f'LLM error: {e}'}
@@ -669,6 +759,10 @@ def render_ai_build_plan(report_row, source_df, lineage_df, join_df, filter_df, 
     if result.get('error'):
         st.error(result['error'])
         return
+
+    validation_warnings = result.get('_validation_warnings') or []
+    for warning_text in validation_warnings:
+        st.warning(f"⚠️ Validation check: {warning_text}")
 
     workload = result.get('estimated_workload_reduction') or {}
     if workload.get('value'):
