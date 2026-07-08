@@ -356,13 +356,43 @@ def _numeric_measure_candidates(field_df):
     return list(dict.fromkeys(candidates))[:15]
 
 
-def build_ai_build_plan_payload(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df):
+def _sequential_logic_candidates(formula_df):
+    """Detects DEFINE/COMPUTE formulas that use WebFOCUS's LAST function —
+    these are row-order-dependent running totals/cumulative counts (e.g. a
+    MACHCNT-style field) and cannot be safely rebuilt as a plain SUM/COUNT
+    DAX measure. They need an Index + running-sum pattern in Power Query or
+    a window-function DAX measure instead, so they get flagged separately
+    rather than silently lumped in with ordinary numeric measures."""
+    candidates = []
+    if formula_df is None or formula_df.empty or 'Raw WebFOCUS Formula' not in formula_df.columns:
+        return candidates
+    seen = set()
+    for _, row in formula_df.iterrows():
+        formula = str(row.get('Raw WebFOCUS Formula', ''))
+        if re.search(r'\bLAST\b', formula, re.IGNORECASE):
+            field = str(row.get('Field Name', ''))
+            key = (field, formula[:200])
+            if key in seen:
+                continue
+            seen.add(key)
+            candidates.append({'field': field, 'formula': formula[:300]})
+    return candidates[:10]
+
+
+def build_ai_build_plan_payload(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df, drilldown_df=None, conditional_formatting_df=None):
     """Builds a small, deduplicated JSON-ready summary of one report to send to
     the LLM. Deliberately avoids sending raw .fex text or every individual
     formula/filter row — only distinct table/field names, grouped counts, and
     the few genuinely high-risk items (MATCH FILE, JOIN TO ALL, oversized
     mapping tables) get full detail. This keeps the request to a few hundred
-    tokens even on large, complex reports."""
+    tokens even on large, complex reports.
+
+    Grounding note: every value placed in this payload comes directly from
+    the deterministic parser (real table/field names, real formula text, real
+    detected keys) — nothing here is guessed. The model is instructed to
+    never state a field/table/measure that isn't present in this payload, so
+    this payload itself is the citation surface: if something isn't in here,
+    it can't legitimately appear in the AI's output."""
 
     def col(df, name, default=''):
         return df[name] if df is not None and not df.empty and name in df.columns else pd.Series(dtype=str)
@@ -373,15 +403,22 @@ def build_ai_build_plan_payload(report_row, source_df, lineage_df, join_df, filt
         sources = unique_text_values(real['Source Name'].dropna().astype(str).tolist())[:20]
 
     hold_steps_all = []
+    across_detected = False
+    across_field = None
     if lineage_df is not None and not lineage_df.empty:
         for _, row in lineage_df.sort_values('Step #').iterrows():
             output_table = str(row.get('Output Table', '') or '').strip()
+            keys_text = str(row.get('Key Fields / BY / ACROSS', '') or '')
+            if 'ACROSS' in keys_text.upper() and not across_detected:
+                across_detected = True
+                match = re.search(r'ACROSS\s+([A-Za-z0-9_.]+)', keys_text, re.IGNORECASE)
+                across_field = match.group(1) if match else keys_text
             if not output_table:
                 continue
             hold_steps_all.append({
                 'table': output_table,
                 'does': str(row.get('What Happens In This Step', ''))[:80],
-                'keys': str(row.get('Key Fields / BY / ACROSS', ''))[:60],
+                'keys': keys_text[:60],
             })
     total_hold_steps = len(hold_steps_all)
     # Cap what we actually send — a report with many HOLD steps was still
@@ -453,6 +490,26 @@ def build_ai_build_plan_payload(report_row, source_df, lineage_df, join_df, filt
         final_shape = str(final_df.iloc[0].get('Dataset Shape', ''))
         final_output = str(final_df.iloc[0].get('Recommended Final Dataset', ''))
 
+    conditional_formatting_rules = []
+    if conditional_formatting_df is not None and not conditional_formatting_df.empty:
+        for _, row in conditional_formatting_df.iterrows():
+            conditional_formatting_rules.append({
+                'column': str(row.get('column', '')),
+                'condition': str(row.get('condition', ''))[:100],
+                'style': str(row.get('style', ''))[:80],
+            })
+        conditional_formatting_rules = conditional_formatting_rules[:10]
+
+    drilldown_targets = []
+    if drilldown_df is not None and not drilldown_df.empty:
+        for _, row in drilldown_df.iterrows():
+            drilldown_targets.append({
+                'target_report': str(row.get('target_report', '')),
+                'parameter': str(row.get('parameter', '')),
+                'fields': str(row.get('fields', ''))[:80],
+            })
+        drilldown_targets = drilldown_targets[:10]
+
     return {
         'report_name': str(report_row.get('FEX Name', '')),
         'final_output_table': final_output or str(report_row.get('Recommended Final Dataset', '')),
@@ -461,6 +518,8 @@ def build_ai_build_plan_payload(report_row, source_df, lineage_df, join_df, filt
         'sources': sources,
         'hold_staging_steps': hold_steps,
         'total_hold_staging_steps': total_hold_steps,
+        'across_detected': across_detected,
+        'across_field': across_field,
         'joins': joins,
         'total_ordinary_joins': total_joins - len(high_risk_joins),
         'high_risk_joins': high_risk_joins,
@@ -470,21 +529,29 @@ def build_ai_build_plan_payload(report_row, source_df, lineage_df, join_df, filt
         'mapping_tables': mapping_tables,
         'total_mapping_tables': total_mapping_tables,
         'numeric_measure_candidates': _numeric_measure_candidates(field_df),
+        'sequential_logic_candidates': _sequential_logic_candidates(formula_df),
+        'conditional_formatting_rules': conditional_formatting_rules,
+        'drilldown_targets': drilldown_targets,
     }
 
 
 AI_BUILD_PLAN_SYSTEM_PROMPT = """You are a senior BI migration engineer converting WebFOCUS reports to Power BI.
-You receive a compact structured JSON summary of one already-parsed report (sources, staging/HOLD steps, joins, filters, formula type counts, mapping tables). You do not see the raw WebFOCUS code.
+You receive a compact structured JSON summary of one already-parsed report (sources, staging/HOLD steps, joins, filters, formula type counts, mapping tables, sequential/running-total formulas, conditional formatting rules, and drillthrough targets). You do not see the raw WebFOCUS code.
+
+GROUNDING RULE (most important rule in this prompt): every table name, field name, and value you state must come directly from this input JSON. Never invent, assume, or "fill in" a table/field/measure name that is not present in the payload. If a section of the input is empty, return an empty array/string for the matching output section — do not pad it with generic or plausible-sounding content. Treat the input JSON as the only source of truth available to you.
 
 Return ONLY strict JSON (no markdown fences, no prose outside the JSON) with exactly these keys:
 - "executive_summary": 2-3 sentences in plain language, naming the real source/output tables given in the input.
-- "expected_grain": one sentence stating what a single row in the final output table represents (e.g. "one row per WO_NBR + ORDER_NBR + SO_NBR combination"), inferred from the BY/key fields across the staging and join data given. If the grain cannot be reasonably inferred from the input, say exactly "Grain requires manual confirmation" rather than guessing.
-- "recommended_build_layers": array of {"layer": "...", "use_for": "...", "reason": "..."}. layer must be one of: "SQL View", "Power Query", "Data Model Relationship", "DAX", "Manual Review". Cover only the layers actually relevant to this report's input — do not pad with layers that have nothing to do with what was given.
-- "sql_view_plan": {"select_fields": [...], "risks": [...]}. select_fields must be a short realistic list of REAL table/column names likely needed in the final view (not "*"). Never include WebFOCUS parameter tokens (anything starting with "&", e.g. "&PARAMETER", "&DATEYYMD") in select_fields — those are runtime substitution values used in filter logic, not selectable columns; mention them in risks or power_query_steps instead if relevant. risks: at most 5 items, one sentence each, referencing actual tables/joins/mappings given.
-- "power_query_steps": at most 8 items. Do NOT restate or number through the staging/HOLD chain — the user already sees the exact, complete, ordered staging chain separately and does not need it repeated. Only include steps that need special handling beyond a simple load+filter: converting a hardcoded exclusion list to a lookup table, reshaping an ACROSS/pivot step, handling a MATCH FILE step's key mismatch, or similar non-obvious transformations tied to specific tables/fields in the input.
-- "dax_measures": array of {"name": "...", "dax": "...", "risk": "..."} for the numeric_measure_candidates given, plus a DISTINCTCOUNT measure for each key field that appears in high_risk_joins or the MATCH FILE step (useful for validating row counts before/after risky joins). For the table name inside the DAX expression, substitute the actual value provided in this payload's final_output_table field (e.g. if final_output_table is "final_Ncrdet", write "SUM(final_Ncrdet[field])") — never write the literal characters "final_output_table" itself, that is only the payload's field name, not a value to copy. "risk" should be empty string unless this specific measure sits downstream of a flagged risky join/MATCH FILE, in which case state briefly why the total shouldn't be trusted until grain is validated. IMPORTANT: "dax" must contain ONLY the expression body (e.g. "SUM(table[field])"), never repeating "name =" inside it — the caller will prepend "{name} =" itself.
+- "expected_grain": one sentence stating what a single row in the final output table represents, inferred from the BY/key fields across the staging and join data given. If "across_detected" is true, the grain sentence MUST describe the output as a crosstab/matrix pivoted on the value of "across_field" (e.g. "one row per <key fields>, with one column per <across_field> value") — never describe a report with across_detected=true as a simple flat/long table. If the grain cannot be reasonably inferred from the input, say exactly "Grain requires manual confirmation" rather than guessing.
+- "recommended_build_layers": array of {"layer": "...", "use_for": "...", "reason": "..."}. layer must be one of: "SQL View", "Power Query", "Data Model Relationship", "DAX", "Manual Review". Cover only the layers actually relevant to this report's input — do not pad with layers that have nothing to do with what was given. If across_detected is true, one entry's use_for/reason must explicitly address unpivoting the crosstab (e.g. in Power Query) so it can be modeled as rows rather than columns.
+- "sql_view_plan": {"select_fields": [...], "risks": [...]}. select_fields must be a short realistic list of REAL table/column names likely needed in the final view (not "*"), and every field listed must appear somewhere else in the input JSON (sources, hold_staging_steps, joins, numeric_measure_candidates, etc) — never introduce a field name that isn't traceable to the input. Never include WebFOCUS parameter tokens (anything starting with "&", e.g. "&PARAMETER", "&DATEYYMD") in select_fields — those are runtime substitution values used in filter logic, not selectable columns; mention them in risks or power_query_steps instead if relevant. risks: at most 5 items, one sentence each, referencing actual tables/joins/mappings given.
+- "power_query_steps": at most 8 items. Do NOT restate or number through the staging/HOLD chain — the user already sees the exact, complete, ordered staging chain summarized in hold_staging_steps and does not need it repeated verbatim. Only include steps that need special handling beyond a simple load+filter: converting a hardcoded exclusion list to a lookup table, unpivoting an ACROSS/crosstab result back into rows, handling a MATCH FILE step's key mismatch, or similar non-obvious transformations tied to specific tables/fields in the input.
+- "dax_measures": array of {"name": "...", "dax": "...", "risk": "..."} for the numeric_measure_candidates given, plus a DISTINCTCOUNT measure for each key field that appears in high_risk_joins or the MATCH FILE step (useful for validating row counts before/after risky joins). Do NOT create a DAX measure for anything listed in sequential_logic_candidates — those are handled in the separate "sequential_logic" section below, never as a plain SUM/COUNT measure. For the table name inside the DAX expression, substitute the actual value provided in this payload's final_output_table field (e.g. if final_output_table is "final_Ncrdet", write "SUM(final_Ncrdet[field])") — never write the literal characters "final_output_table" itself, that is only the payload's field name, not a value to copy. "risk" should be empty string unless this specific measure sits downstream of a flagged risky join/MATCH FILE, in which case state briefly why the total shouldn't be trusted until grain is validated. IMPORTANT: "dax" must contain ONLY the expression body (e.g. "SUM(table[field])"), never repeating "name =" inside it — the caller will prepend "{name} =" itself.
+- "sequential_logic": for each item in sequential_logic_candidates, one entry {"field": "...", "why_risky": "...", "power_bi_approach": "..."}. why_risky must explain (in plain language, without naming WebFOCUS's LAST keyword mechanically) that this value depends on the row before it, so it can't be computed with a simple aggregation. power_bi_approach must recommend an Index column plus a running-sum pattern in Power Query, or a window-function-based DAX measure — and note this needs careful validation of row order before/after any load. If sequential_logic_candidates is empty, return an empty array.
+- "presentation_notes": for each item in conditional_formatting_rules, one entry {"type": "conditional_formatting", "description": "...", "powerbi_equivalent": "Conditional formatting rule on the matching column/measure"}. For each item in drilldown_targets, one entry {"type": "drillthrough", "description": "...", "powerbi_equivalent": "Drillthrough page or navigation button using the noted parameter field"}. These are presentation/UX behaviors, not data-model concerns — never fold them into dax_measures or recommended_build_layers. If both inputs are empty, return an empty array.
 - "relationships": at most 10 entries of {"from": "...", "to": "...", "note": "..."}. Every entry in high_risk_joins must appear here with a one-sentence note on the specific risk (MATCH FILE OLD/NEW/AFTER/MORE behavior, or JOIN TO ALL cardinality). The joins array may be truncated from total_ordinary_joins — include only the most notable few of the ordinary joins shown individually, and summarize the rest using the accurate remaining count (e.g. if total_ordinary_joins is 12 and 5 are shown individually, one entry with from: "various", to: "various", note: "7 additional standard joins on similar keys with no unusual risk.").
-- "priority_checklist": 5 to 8 items, ordered most-risky first, one sentence each. Prioritize: duplicate/ambiguous table names, MATCH FILE logic, any large hardcoded value-exclusion filters (suggest a parameter/lookup table instead), any oversized mapping/lookup tables, then general row-count/total validation last.
+- "priority_checklist": 5 to 8 items, ordered most-risky first, one sentence each. Prioritize: duplicate/ambiguous table names, MATCH FILE logic, any sequential/running-total field, any large hardcoded value-exclusion filters (suggest a parameter/lookup table instead), any oversized mapping/lookup tables, then general row-count/total validation last.
+- "estimated_workload_reduction": {"value": "...", "basis": "..."}. value is a short label such as "~40%" or a tight range like "35-45%". basis must be one concrete sentence grounded in the counts actually present in this payload (e.g. number of staging steps consolidated into one view, number of duplicate-pattern formulas replaced by a single reusable measure, number of joins/mapping tables that no longer need manual rebuilding) — never state a percentage without naming the specific counted thing(s) behind it. Do not claim a number you cannot tie to a concrete count in the input.
 
 Rules:
 - Never invent table or field names that are not present in the input JSON.
@@ -567,36 +634,6 @@ def render_ai_build_plan(report_row, source_df, lineage_df, join_df, filter_df, 
         "one call per report, cached for this session so re-viewing the tab doesn't re-spend tokens."
     )
 
-    # --- Deterministic sections: pure parsing, no LLM call, zero cost and
-    # zero hallucination risk. Shown first so the AI's job below is limited
-    # to adding risk commentary on top of facts that are already exact,
-    # rather than re-describing (and potentially compressing/blurring) a
-    # staging chain the app already knows precisely.
-    st.markdown("#### Staging Chain (detected automatically — no AI needed)")
-    if lineage_df is not None and not lineage_df.empty:
-        chain_cols = [c for c in ['Step #', 'Output Table', 'What Happens In This Step', 'Key Fields / BY / ACROSS'] if c in lineage_df.columns]
-        st.dataframe(
-            lineage_df[chain_cols].sort_values('Step #') if 'Step #' in chain_cols else lineage_df[chain_cols],
-            use_container_width=True,
-            hide_index=True,
-        )
-    else:
-        st.caption("No HOLD/staging steps were detected for this report.")
-
-    if conditional_formatting_df is not None and not conditional_formatting_df.empty:
-        st.markdown("#### Conditional Formatting Rules (detected automatically — no AI needed)")
-        cf_cols = [c for c in ['column', 'condition', 'style'] if c in conditional_formatting_df.columns]
-        st.dataframe(conditional_formatting_df[cf_cols], use_container_width=True, hide_index=True)
-        st.caption("Map each row to Power BI conditional formatting rules on the matching column/measure.")
-
-    if drilldown_df is not None and not drilldown_df.empty:
-        st.markdown("#### Drillthrough Targets (detected automatically — no AI needed)")
-        dd_cols = [c for c in ['raw_drilldown', 'target_report', 'parameter'] if c in drilldown_df.columns]
-        st.dataframe(drilldown_df[dd_cols], use_container_width=True, hide_index=True)
-        st.caption("Each row is a candidate Power BI drillthrough page or navigation button.")
-
-    st.divider()
-
     client = get_openai_client()
     if client is None:
         st.warning(
@@ -617,7 +654,8 @@ def render_ai_build_plan(report_row, source_df, lineage_df, join_df, filter_df, 
 
     if generate_clicked:
         payload = build_ai_build_plan_payload(
-            report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df
+            report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df,
+            drilldown_df, conditional_formatting_df,
         )
         with st.spinner("Calling OpenAI (one request for this report)..."):
             result = generate_ai_build_plan(client, "gpt-5.4-mini", payload)
@@ -631,6 +669,12 @@ def render_ai_build_plan(report_row, source_df, lineage_df, join_df, filter_df, 
     if result.get('error'):
         st.error(result['error'])
         return
+
+    workload = result.get('estimated_workload_reduction') or {}
+    if workload.get('value'):
+        st.metric("Estimated workload reduction", workload.get('value', ''))
+        if workload.get('basis'):
+            st.caption(workload['basis'])
 
     st.markdown("#### Executive Summary")
     st.write(result.get('executive_summary', '') or "Not returned.")
@@ -653,7 +697,7 @@ def render_ai_build_plan(report_row, source_df, lineage_df, join_df, filter_df, 
         st.warning(r)
 
     st.markdown("#### Power Query Notes")
-    st.caption("Only non-obvious steps beyond the staging chain shown above (exclusion lookups, pivots, MATCH FILE handling, etc.).")
+    st.caption("Only non-obvious steps beyond the staging chain already detected for this report (exclusion lookups, pivots, MATCH FILE handling, etc.).")
     pq_steps = result.get('power_query_steps') or []
     if not pq_steps:
         st.info("No additional Power Query notes returned.")
@@ -677,6 +721,19 @@ def render_ai_build_plan(report_row, source_df, lineage_df, join_df, filter_df, 
         st.code(f"{name} =\n{dax}", language='DAX')
         if risk_note:
             st.caption(f"⚠️ {risk_note}")
+
+    sequential_logic = result.get('sequential_logic') or []
+    if sequential_logic:
+        st.markdown("#### Sequential / Running-Total Logic")
+        st.caption("These fields depend on row order and can't be rebuilt as a plain SUM/COUNT measure.")
+        for item in sequential_logic:
+            st.warning(f"**{item.get('field', '')}** — {item.get('why_risky', '')}")
+            st.write(item.get('power_bi_approach', ''))
+
+    presentation_notes = result.get('presentation_notes') or []
+    if presentation_notes:
+        st.markdown("#### Presentation & Drillthrough Notes")
+        st.dataframe(pd.DataFrame(presentation_notes), use_container_width=True, hide_index=True)
 
     st.markdown("#### Relationships")
     relationships = result.get('relationships') or []
@@ -1284,8 +1341,9 @@ def extract_join_match_mapping(text):
 
 def extract_conditional_formatting(text):
     """Extracts WebFOCUS DEFMACRO/STYLE conditional formatting rules.
-    Deterministic — no LLM involved, so this is free and always exact,
-    unlike asking an AI to describe formatting from a summarized payload."""
+    Deterministic — no LLM involved, so this is free and always exact. The
+    results are fed into the AI build plan payload (presentation_notes)
+    rather than shown as a separate standalone section."""
     rule_conditions = {}
     for name, condition in re.findall(
         r'DEFMACRO\s*=\s*([A-Za-z0-9_]+)\s*,\s*MACTYPE\s*=\s*RULE\s*,\s*WHEN\s*=\s*(.+?)\s*,\$',
@@ -1648,9 +1706,12 @@ def recommend_final_dataset(parsed):
     has_across = any('ACROSS' in row.get('Key Fields / BY / ACROSS', '').upper() for row in parsed.get('hold_lineage', []))
     has_graph = any(row.get('Step Type') == 'GRAPH' for row in parsed.get('hold_lineage', []))
 
-    if has_across or len([m for m in measures.split(', ') if m]) > 1:
+    if has_across:
+        shape = 'Matrix / crosstab (ACROSS pivot detected)'
+        reason = 'WebFOCUS uses ACROSS to pivot a field into columns. This is a wide/crosstab shape, not a long table — Power BI should either mirror it in a Matrix visual, or unpivot the ACROSS field back into rows in Power Query if a flat fact table is preferred.'
+    elif len([m for m in measures.split(', ') if m]) > 1:
         shape = 'Long / unpivoted'
-        reason = 'WebFOCUS uses multiple measures or ACROSS-style categories. Power BI stacked charts usually work best when category/type is stored as rows.'
+        reason = 'WebFOCUS uses multiple measures. Power BI stacked charts usually work best when category/type is stored as rows.'
     else:
         shape = 'Wide or standard fact table'
         reason = 'Detected output can likely be rebuilt as a normal fact/dimension model table without forced unpivoting.'
@@ -2298,11 +2359,11 @@ def build_validation_rows_raw(
         'Always',
     )
 
-    if str(dataset_shape or '').startswith('Long'):
+    if str(dataset_shape or '').startswith('Long') or 'ACROSS' in str(dataset_shape or '').upper() or 'CROSSTAB' in str(dataset_shape or '').upper():
         add_check(
             'Report Logic Validation',
-            'Confirm unpivoted delay/category rows match the original stacked/matrix output.',
-            'Long/unpivoted dataset detected',
+            'Confirm unpivoted/crosstab category rows match the original stacked/matrix output.',
+            'Long/unpivoted or crosstab dataset detected',
         )
 
     if has_drilldown:
