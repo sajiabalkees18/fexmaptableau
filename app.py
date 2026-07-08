@@ -669,46 +669,116 @@ def validate_ai_build_plan_result(data, payload):
     return warnings
 
 
-def generate_ai_build_plan(client, model, payload):
-    """Single on-demand API call. Returns a dict matching the schema in
-    AI_BUILD_PLAN_SYSTEM_PROMPT, or a dict with an 'error' key on failure.
-    On success, also runs validate_ai_build_plan_result and attaches any
-    warnings under '_validation_warnings' rather than failing silently."""
+def _looks_truncated(raw_text):
+    """Heuristic fallback for truncation detection. The API's own
+    status/incomplete_reason fields are the authoritative signal when
+    present, but some SDK/response shapes don't surface them reliably — this
+    catches large reports (many HOLD tables/joins, e.g. an 8-table chain)
+    that produce a real, non-empty response that simply stops mid-string
+    instead of closing out the JSON."""
+    text = (raw_text or '').strip()
+    if not text:
+        return False
+    text_no_fence = text[:-3].rstrip() if text.endswith('```') else text
+    return not text_no_fence.endswith('}')
+
+
+def _trim_payload_for_retry(payload):
+    """Produces a more heavily capped copy of the payload for a single
+    automatic retry after a truncated response. Very large reports can still
+    overflow the token budget even after raising it — cutting the input
+    further is more reliable than raising the cap indefinitely."""
+    trimmed = dict(payload)
+    if trimmed.get('hold_staging_steps'):
+        trimmed['hold_staging_steps'] = trimmed['hold_staging_steps'][:8]
+    if trimmed.get('joins'):
+        trimmed['joins'] = trimmed['joins'][:6]
+    if trimmed.get('mapping_tables'):
+        trimmed['mapping_tables'] = trimmed['mapping_tables'][:5]
+    if trimmed.get('filters_sample'):
+        trimmed['filters_sample'] = trimmed['filters_sample'][:10]
+    return trimmed
+
+
+def _call_ai_build_plan_once(client, model, payload, max_output_tokens):
+    """Single API call + parse attempt. Returns (data_or_none, raw_text, response)."""
     user_prompt = json.dumps(payload, ensure_ascii=False)
+    response = client.responses.create(
+        model=model,
+        input=[
+            {"role": "system", "content": AI_BUILD_PLAN_SYSTEM_PROMPT},
+            {"role": "user", "content": user_prompt},
+        ],
+        temperature=0.1,
+        max_output_tokens=max_output_tokens,
+    )
+    raw_text = _extract_response_text(response)
+    data = parse_llm_json(raw_text)
+    return data, raw_text, response
+
+
+def _response_was_truncated(response, raw_text, data):
+    """Checks both the API's own truncation signal and the text-shape
+    heuristic, since the former isn't always present/reliable across SDK
+    versions and response shapes — this is exactly the gap that let a
+    truncated response fall through to a confusing generic parse error
+    instead of the friendlier truncation message."""
+    if data:
+        return False
+    status = getattr(response, 'status', None)
+    incomplete_details = getattr(response, 'incomplete_details', None)
+    incomplete_reason = getattr(incomplete_details, 'reason', None) if incomplete_details else None
+    if status == 'incomplete' and incomplete_reason == 'max_output_tokens':
+        return True
+    return _looks_truncated(raw_text)
+
+
+def generate_ai_build_plan(client, model, payload):
+    """API call(s) for one report. Returns a dict matching the schema in
+    AI_BUILD_PLAN_SYSTEM_PROMPT, or a dict with an 'error' key on failure.
+
+    If the first attempt is truncated (detected via the API's own signal OR
+    a text-shape heuristic, since large reports don't always trip the
+    former reliably), automatically retries once with a more heavily capped
+    payload before giving up. On success, also runs
+    validate_ai_build_plan_result and attaches any warnings under
+    '_validation_warnings' rather than failing silently."""
+    # Raised from 8000: even with the payload already capped, reports with
+    # many HOLD steps/joins (e.g. an 8-table chain like Oofileax) can still
+    # need more room to finish the JSON.
+    max_output_tokens = 12000
 
     try:
-        response = client.responses.create(
-            model=model,
-            input=[
-                {"role": "system", "content": AI_BUILD_PLAN_SYSTEM_PROMPT},
-                {"role": "user", "content": user_prompt},
-            ],
-            temperature=0.1,
-            # The payload itself is now capped (hold_staging_steps, joins,
-            # mapping_tables) and the prompt caps section lengths too — but
-            # raise this further still as a second layer of defense for
-            # unusually verbose responses.
-            max_output_tokens=8000,
-        )
-        raw_text = _extract_response_text(response)
-        data = parse_llm_json(raw_text)
-        if not data:
-            # Check the Responses API's own truncation signal, when present,
-            # instead of only inferring truncation from a text preview.
-            status = getattr(response, 'status', None)
-            incomplete_details = getattr(response, 'incomplete_details', None)
-            incomplete_reason = getattr(incomplete_details, 'reason', None) if incomplete_details else None
+        data, raw_text, response = _call_ai_build_plan_once(client, model, payload, max_output_tokens)
 
-            if status == 'incomplete' and incomplete_reason == 'max_output_tokens':
+        if _response_was_truncated(response, raw_text, data):
+            trimmed_payload = _trim_payload_for_retry(payload)
+            data, raw_text, response = _call_ai_build_plan_once(client, model, trimmed_payload, max_output_tokens)
+
+            if data:
+                data['_validation_warnings'] = validate_ai_build_plan_result(data, payload)
+                data['_validation_warnings'].append(
+                    "This report is large enough that the first attempt was cut off; a retry with a "
+                    "trimmed input succeeded. Some routine (non-high-risk) joins/staging steps may be "
+                    "summarized more briefly than usual — check the raw Join Match / Staging Chain sheets "
+                    "for full detail."
+                )
+                return data
+
+            if _response_was_truncated(response, raw_text, data):
                 return {
                     'error': (
-                        'The model response was cut off by the token limit before finishing '
-                        'the JSON (confirmed by the API). This report likely has more joins/HOLD '
-                        'steps than usual — try Regenerate; if it keeps happening, this report may '
-                        'need the token budget raised further in the code.'
+                        'The model response was cut off by the token limit twice in a row, even after '
+                        'retrying with a trimmed input. This report has an unusually large amount of '
+                        'staging/join complexity — try Regenerate, or reduce the token/complexity caps '
+                        'further in the code for reports like this one.'
                     )
                 }
 
+            preview = raw_text.strip()[:300] if raw_text.strip() else '(empty response — likely a refusal or an unrecognized response shape)'
+            return {'error': f'Model did not return parseable JSON after retry. Raw output preview: {preview}'}
+
+        if not data:
             preview = raw_text.strip()[:300] if raw_text.strip() else '(empty response — likely a refusal or an unrecognized response shape)'
             return {'error': f'Model did not return parseable JSON. Raw output preview: {preview}'}
 
