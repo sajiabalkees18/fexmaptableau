@@ -548,10 +548,10 @@ Return ONLY strict JSON (no markdown fences, no prose outside the JSON) with exa
 - "power_query_steps": at most 8 items. Do NOT restate or number through the staging/HOLD chain — the user already sees the exact, complete, ordered staging chain summarized in hold_staging_steps and does not need it repeated verbatim. Only include steps that need special handling beyond a simple load+filter: converting a hardcoded exclusion list to a lookup table, unpivoting an ACROSS/crosstab result back into rows, handling a MATCH FILE step's key mismatch, or similar non-obvious transformations tied to specific tables/fields in the input.
 - "dax_measures": array of {"name": "...", "dax": "...", "risk": "..."} for the numeric_measure_candidates given, plus a DISTINCTCOUNT measure for each key field that appears in high_risk_joins or the MATCH FILE step (useful for validating row counts before/after risky joins). Do NOT create a DAX measure for anything listed in sequential_logic_candidates — those are handled in the separate "sequential_logic" section below, never as a plain SUM/COUNT measure. For the table name inside the DAX expression, substitute the actual value provided in this payload's final_output_table field (e.g. if final_output_table is "final_Ncrdet", write "SUM(final_Ncrdet[field])") — never write the literal characters "final_output_table" itself, that is only the payload's field name, not a value to copy. "risk" should be empty string unless this specific measure sits downstream of a flagged risky join/MATCH FILE, in which case state briefly why the total shouldn't be trusted until grain is validated. IMPORTANT: "dax" must contain ONLY the expression body (e.g. "SUM(table[field])"), never repeating "name =" inside it — the caller will prepend "{name} =" itself.
 - "sequential_logic": for each item in sequential_logic_candidates, one entry {"field": "...", "why_risky": "...", "power_bi_approach": "..."}. why_risky must explain (in plain language, without naming WebFOCUS's LAST keyword mechanically) that this value depends on the row before it, so it can't be computed with a simple aggregation. power_bi_approach must recommend an Index column plus a running-sum pattern in Power Query, or a window-function-based DAX measure — and note this needs careful validation of row order before/after any load. If sequential_logic_candidates is empty, return an empty array.
-- "presentation_notes": for each item in conditional_formatting_rules, one entry {"type": "conditional_formatting", "description": "...", "powerbi_equivalent": "Conditional formatting rule on the matching column/measure"}. For each item in drilldown_targets, one entry {"type": "drillthrough", "description": "...", "powerbi_equivalent": "Drillthrough page or navigation button using the noted parameter field"}. These are presentation/UX behaviors, not data-model concerns — never fold them into dax_measures or recommended_build_layers. If both inputs are empty, return an empty array.
+- "presentation_notes": for each item in conditional_formatting_rules, one entry {"type": "conditional_formatting", "description": "...", "powerbi_equivalent": "Conditional formatting rule on the matching column/measure"}. For each item in drilldown_targets, one entry {"type": "drillthrough", "description": "...", "powerbi_equivalent": "Drillthrough page or navigation button using the noted parameter field"}. "description" MUST be a real plain-English sentence naming the specific column and target report/parameter involved (e.g. "The WCTR column links to LABWHR.fex, passing WO_NBR, to show actual labor hours for that work center."). NEVER write "description" as a raw comma-separated dump of the input's field/token list (e.g. never write something like "URL, http, focweb8, ibi_apps, WFServlet, IBIF_ex, PARAMETER, IBIC_server") — that is not a description, it is an unprocessed echo of the input and provides no migration guidance. If several drilldown_targets entries share the same target_report and parameter, describe them together in one sentence rather than repeating near-identical rows. These are presentation/UX behaviors, not data-model concerns — never fold them into dax_measures or recommended_build_layers. If both inputs are empty, return an empty array.
 - "relationships": at most 10 entries of {"from": "...", "to": "...", "note": "..."}. Every entry in high_risk_joins must appear here with a one-sentence note on the specific risk (MATCH FILE OLD/NEW/AFTER/MORE behavior, or JOIN TO ALL cardinality). The joins array may be truncated from total_ordinary_joins — include only the most notable few of the ordinary joins shown individually, and summarize the rest using the accurate remaining count (e.g. if total_ordinary_joins is 12 and 5 are shown individually, one entry with from: "various", to: "various", note: "7 additional standard joins on similar keys with no unusual risk.").
 - "priority_checklist": 5 to 8 items, ordered most-risky first, one sentence each. Prioritize: duplicate/ambiguous table names, MATCH FILE logic, any sequential/running-total field, any large hardcoded value-exclusion filters (suggest a parameter/lookup table instead), any oversized mapping/lookup tables, then general row-count/total validation last.
-- "estimated_workload_reduction": {"value": "...", "basis": "..."}. value is a short label such as "~40%" or a tight range like "35-45%". basis must be one concrete sentence grounded in the counts actually present in this payload (e.g. number of staging steps consolidated into one view, number of duplicate-pattern formulas replaced by a single reusable measure, number of joins/mapping tables that no longer need manual rebuilding) — never state a percentage without naming the specific counted thing(s) behind it. Do not claim a number you cannot tie to a concrete count in the input.
+- "estimated_workload_reduction": {"value": "...", "basis": "..."}. This estimates reduction in migration PLANNING/ANALYSIS effort only (figuring out the source structure, joins, risks, and build layers) — never imply it covers total build, testing, or validation effort. value is a short label such as "~40%" or a tight range like "35-45%". basis must be one concrete sentence grounded in the counts actually present in this payload (e.g. number of staging steps consolidated into one view, number of duplicate-pattern formulas replaced by a single reusable measure, number of joins/mapping tables that no longer need manual rebuilding) — never state a percentage without naming the specific counted thing(s) behind it. Do not claim a number you cannot tie to a concrete count in the input.
 
 Rules:
 - Never invent table or field names that are not present in the input JSON.
@@ -718,6 +718,96 @@ def generate_ai_build_plan(client, model, payload):
         return {'error': f'LLM error: {e}'}
 
 
+def _parse_across_field_from_lineage(lineage_df):
+    """Finds the ACROSS field name from the deterministic lineage data (not
+    from the LLM). Returns '' if no ACROSS step was detected."""
+    if lineage_df is None or lineage_df.empty or 'Key Fields / BY / ACROSS' not in lineage_df.columns:
+        return ''
+    for keys_text in lineage_df['Key Fields / BY / ACROSS'].dropna().astype(str):
+        match = re.search(r'\bACROSS\s+([A-Za-z0-9_.]+)', keys_text, re.IGNORECASE)
+        if match:
+            return match.group(1)
+    return ''
+
+
+def _parse_slicer_candidates_from_filters(filter_df, max_slicers=3):
+    """Finds simple 'FIELD EQ literal' filters that map cleanly onto a
+    Power BI slicer with a default value. Deterministic — built from the
+    already-parsed filter/expression data, not from the LLM."""
+    candidates = []
+    if filter_df is None or filter_df.empty or 'Expression' not in filter_df.columns:
+        return candidates
+
+    seen_fields = set()
+    for expr in filter_df['Expression'].dropna().astype(str):
+        match = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s+EQ\s+'([^']+)'\s*$", expr, re.IGNORECASE)
+        if not match:
+            continue
+        field, value = match.group(1), match.group(2)
+        if field.upper() in seen_fields:
+            continue
+        seen_fields.add(field.upper())
+        candidates.append({'field': field, 'default_value': value})
+        if len(candidates) >= max_slicers:
+            break
+
+    return candidates
+
+
+def build_deterministic_visual_plan(lineage_df, final_df, filter_df):
+    """Builds a concrete Power BI visual plan (Matrix/Table + Slicer + Card)
+    using only fields already extracted deterministically elsewhere in this
+    app (final_dataset_plan's category/measure columns, the lineage ACROSS
+    detection, and simple EQ filters). No LLM call, no new field names —
+    every field named here already exists in one of these dataframes, so
+    this carries the same zero-hallucination guarantee as the other
+    rule-based sections."""
+    if final_df is None or final_df.empty:
+        return []
+
+    final_row = final_df.iloc[0]
+    category_fields = [f.strip() for f in str(final_row.get('Legend / Category Fields', '')).split(',') if f.strip()]
+    measure_fields = [f.strip() for f in str(final_row.get('Measures / Value Columns', '')).split(',') if f.strip()]
+    across_field = _parse_across_field_from_lineage(lineage_df)
+
+    # The ACROSS field sometimes also gets picked up as a BY/category field
+    # by the row-level regex elsewhere in the parser; keep it out of "rows"
+    # since it belongs in "columns" for a crosstab-shaped visual.
+    row_fields = [f for f in category_fields if f.upper() != across_field.upper()]
+
+    visuals = []
+
+    if row_fields or across_field or measure_fields:
+        visual_type = 'Matrix' if across_field else 'Table'
+        visuals.append({
+            'visual_type': visual_type,
+            'rows': row_fields or ['(confirm grouping fields)'],
+            'columns': [across_field] if across_field else [],
+            'values': measure_fields or ['(confirm numeric measure fields)'],
+            'purpose': (
+                f"Rebuilds the original {across_field} crosstab in Power BI." if across_field
+                else "Rebuilds the report's detail/summary rows in Power BI."
+            ),
+        })
+
+    for slicer in _parse_slicer_candidates_from_filters(filter_df):
+        visuals.append({
+            'visual_type': 'Slicer',
+            'fields': [slicer['field']],
+            'default_filter': slicer['default_value'],
+            'purpose': f"Replaces the hardcoded {slicer['field']} EQ '{slicer['default_value']}' filter with a user-adjustable slicer.",
+        })
+
+    if measure_fields:
+        visuals.append({
+            'visual_type': 'Card',
+            'measures': measure_fields[:3],
+            'purpose': "Quick summary total(s) for report users, above the main visual.",
+        })
+
+    return visuals
+
+
 def render_ai_build_plan(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df, drilldown_df=None, conditional_formatting_df=None):
     st.markdown(
         "Generates a migration plan **specific to this report's actual tables, joins, and fields** using the OpenAI API — "
@@ -766,9 +856,10 @@ def render_ai_build_plan(report_row, source_df, lineage_df, join_df, filter_df, 
 
     workload = result.get('estimated_workload_reduction') or {}
     if workload.get('value'):
-        st.metric("Estimated workload reduction", workload.get('value', ''))
+        st.metric("Estimated planning-effort reduction", workload.get('value', ''))
         if workload.get('basis'):
             st.caption(workload['basis'])
+        st.caption("This estimates time saved on migration *planning/analysis*, not total build-and-validate effort.")
 
     st.markdown("#### Executive Summary")
     st.write(result.get('executive_summary', '') or "Not returned.")
@@ -781,8 +872,31 @@ def render_ai_build_plan(report_row, source_df, lineage_df, join_df, filter_df, 
         st.markdown("#### Build Layer Decision")
         st.dataframe(pd.DataFrame(build_layers), use_container_width=True, hide_index=True)
 
+    st.markdown("#### Recommended Visual Plan")
+    st.caption("Built deterministically from the fields already detected for this report (not generated by the AI), so field names here are guaranteed to be real.")
+    visual_plan = build_deterministic_visual_plan(lineage_df, final_df, filter_df)
+    if not visual_plan:
+        st.info("Not enough detected grouping/measure fields to propose a visual plan yet.")
+    for visual in visual_plan:
+        label_parts = [f"**{visual['visual_type']}**"]
+        if visual.get('rows'):
+            label_parts.append(f"Rows: {', '.join(visual['rows'])}")
+        if visual.get('columns'):
+            label_parts.append(f"Columns: {', '.join(visual['columns'])}")
+        if visual.get('values'):
+            label_parts.append(f"Values: {', '.join(visual['values'])}")
+        if visual.get('fields'):
+            label_parts.append(f"Field: {', '.join(visual['fields'])}")
+        if visual.get('default_filter'):
+            label_parts.append(f"Default filter: {visual['default_filter']}")
+        if visual.get('measures'):
+            label_parts.append(f"Measures: {', '.join(visual['measures'])}")
+        st.write(' — '.join(label_parts))
+        st.caption(visual.get('purpose', ''))
+
     sql_plan = result.get('sql_view_plan') or {}
-    st.markdown("#### SQL View Plan")
+    st.markdown("#### SQL / Power Query Build Plan")
+    st.caption("Source extraction and reusable field list — lands in a SQL view, a Power Query staging step, or both, per the Build Layer Decision above.")
     fields = sql_plan.get('select_fields') or []
     if fields:
         st.write("**Suggested SELECT fields:** " + ', '.join(fields))
@@ -1498,7 +1612,18 @@ def extract_drilldowns(text):
             context = text[max(0, match.start() - 160): min(len(text), match.end() + 220)]
             params = extract_parameters(context)
             fields = extract_candidate_fields(context, set())
-            key = (raw, target, tuple(params), tuple(fields))
+            # Dedup key deliberately excludes 'raw': the three patterns above
+            # (URL=, IBIF_ex=, FOCEXURL=) frequently match different
+            # sub-pieces of the SAME underlying drillthrough statement (e.g.
+            # one style block with both URL= and IBIF_ex= in it). Since each
+            # pattern's match text differs even though the surrounding
+            # context — and therefore the target/params/fields — is
+            # identical, keying on 'raw' let near-duplicate rows through.
+            # Keying on the extracted target/params/fields instead collapses
+            # those into a single row, while still allowing genuinely
+            # distinct drillthroughs (different target or different fields)
+            # to appear as separate rows.
+            key = (target, tuple(params), tuple(fields))
             if key in seen:
                 continue
             seen.add(key)
