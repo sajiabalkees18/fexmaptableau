@@ -291,7 +291,7 @@ def apply_llm_translations(parsed_results, llm_options):
         st.warning("LLM translation is enabled, but OpenAI is not configured. Check .streamlit/secrets.toml and requirements.txt.")
         return
 
-    model = llm_options.get('model') or 'gpt-5.4-mini'
+    model = llm_options.get('model') or 'gpt-4.1-mini'
     max_rows = int(llm_options.get('max_rows') or 200)
     translated_count = 0
 
@@ -526,7 +526,7 @@ def render_ai_build_plan(report_row, source_df, lineage_df, join_df, filter_df, 
             report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df
         )
         with st.spinner("Calling OpenAI (one request for this report)..."):
-            result = generate_ai_build_plan(client, "gpt-5.4-mini", payload)
+            result = generate_ai_build_plan(client, "gpt-4.1-mini", payload)
         cache[report_key] = result
 
     result = cache.get(report_key)
@@ -3828,7 +3828,7 @@ with side_col:
     llm_translate_formulas = False
     llm_translate_filters = False
     llm_max_rows = 200
-    llm_model = "gpt-5.4-mini"
+    llm_model = "gpt-4.1-mini"
 llm_options = {
     "enabled": use_llm_translation,
     "formulas": llm_translate_formulas,
