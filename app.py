@@ -5732,7 +5732,7 @@ def render_validation_checklist(report_row, join_df, final_df, drilldown_df=None
             if notes_key in st.session_state:
                 del st.session_state[notes_key]
 
-            st.rerun()
+            st.rerun(scope="fragment")
 
 
 def render_sources_hold_combined(source_df, lineage_df, report_row):
@@ -5795,35 +5795,280 @@ def render_filters_tab(filter_df):
         show_table_or_info(filter_df[cols] if filter_df is not None and not filter_df.empty else filter_df, "No filter expressions found.")
 
 
-def render_power_bi_build_plan(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df, drilldown_df=None, conditional_formatting_df=None):
-    st.info("The full evidence workbook is available from the Download Full Excel Report button.")
+# ---------------------------------------------------------------------------
+# 2) ADD this function anywhere below render_ai_build_plan in your file:
+# ---------------------------------------------------------------------------
 
-    ai_tab, sql_tab, pq_tab, model_dax_tab, visual_tab, validation_tab = st.tabs([
-        "AI Build Plan",
-        "SQL View",
-        "Power Query",
-        "Data Model & DAX",
-        "Visuals",
-        "Validation",
-    ])
+@st.fragment
+def render_build_plan_tab(
+    report_row, source_df, lineage_df, join_df, filter_df, formula_df,
+    mapping_df, final_df, field_df, drilldown_df=None, conditional_formatting_df=None,
+):
+    """Single consolidated Build Plan tab: all 11 migration artifacts in one
+    place. Wrapped in @st.fragment so Generate/Regenerate only reruns this
+    tab's content -- that's what stops the outer report tabs from resetting
+    to 'Start Here'.
 
-    with ai_tab:
-        render_ai_build_plan(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df, drilldown_df, conditional_formatting_df)
+    Exactly one OpenAI call is made per report (cached in session_state,
+    same cache/payload/prompt you already had). Sections that don't need the
+    LLM are rendered from already-parsed data and always visible, even
+    before the button is clicked.
+    """
+    report_key = re.sub(
+        r'[^A-Za-z0-9_]+', '_',
+        str(report_row.get('FEX Name', '')) + '_' + str(report_row.get('File Path', ''))
+    )
+    cache = st.session_state.setdefault('ai_build_plan_cache', {})
+    client = get_openai_client()
 
-    with sql_tab:
-        render_sql_view_recommendation_inspector(report_row, source_df, lineage_df, join_df, filter_df, formula_df)
+    col_btn, col_note = st.columns([0.32, 0.68])
+    with col_btn:
+        label = "Generate Build Plan" if report_key not in cache else "Regenerate Build Plan"
+        generate_clicked = st.button(
+            label, key=f"build_plan_btn_{report_key}",
+            type="primary", use_container_width=True,
+        )
+    with col_note:
+        st.caption(
+            "One OpenAI call for this report (cached). Sections marked "
+            "**Deterministic** below need no AI call and are always shown."
+        )
 
-    with pq_tab:
-        render_power_query_inspector(report_row)
+    if generate_clicked:
+        if client is None:
+            st.warning(
+                "OpenAI is not configured (add OPENAI_API_KEY to "
+                ".streamlit/secrets.toml) — sections 1, 2's notes, 4's risk "
+                "notes, 8, 9, and 11 need it. Everything else below still works."
+            )
+        else:
+            payload = build_ai_build_plan_payload(
+                report_row, source_df, lineage_df, join_df, filter_df,
+                formula_df, mapping_df, final_df, field_df,
+                drilldown_df, conditional_formatting_df,
+            )
+            with st.spinner("Calling OpenAI (one request for this report)..."):
+                cache[report_key] = generate_ai_build_plan(client, "gpt-5.4-mini", payload)
 
-    with model_dax_tab:
-        render_data_model_and_dax_inspector(report_row, source_df, mapping_df, field_df, formula_df)
+    ai_result = cache.get(report_key)
+    ai_error = ai_result.get('error') if ai_result else None
+    if ai_error:
+        st.error(ai_error)
+    ai = ai_result if (ai_result and not ai_error) else {}
 
-    with visual_tab:
-        render_visuals_inspector(report_row, final_df, field_df)
+    st.divider()
 
-    with validation_tab:
-        render_validation_checklist(report_row, join_df, final_df, drilldown_df)
+    # ---------------- 1. Power BI build plan ----------------
+    st.markdown("### 1 · Power BI Build Plan")
+    if ai:
+        st.write(ai.get('executive_summary', '') or "Not returned.")
+        grain = ai.get('expected_grain', '')
+        if grain:
+            st.info(f"**Expected grain:** {grain}")
+        layers = ai.get('recommended_build_layers') or []
+        if layers:
+            st.dataframe(pd.DataFrame(layers), use_container_width=True, hide_index=True)
+        workload = ai.get('estimated_workload_reduction') or {}
+        if workload.get('value'):
+            st.metric("Estimated planning-effort reduction", workload['value'])
+            if workload.get('basis'):
+                st.caption(workload['basis'])
+    else:
+        st.info("Click **Generate Build Plan** for an AI-written summary, grain, and build-layer recommendation.")
+
+    # ---------------- 2. Query build order ----------------
+    st.markdown("### 2 · Query Build Order — *Deterministic*")
+    if lineage_df is not None and not lineage_df.empty:
+        order_cols = [c for c in [
+            'Step #', 'Step Type', 'Input Table(s)', 'Output Table',
+            'What Happens In This Step',
+        ] if c in lineage_df.columns]
+        show_table_or_info(lineage_df.sort_values('Step #')[order_cols], "No staging steps detected.")
+    else:
+        st.info("No staging steps detected.")
+    pq_steps = ai.get('power_query_steps') or []
+    if pq_steps:
+        st.write("**Non-obvious steps beyond the staging chain above (AI):**")
+        for i, step in enumerate(pq_steps, 1):
+            st.checkbox(step, key=f"bp_pq_{report_key}_{i}")
+
+    # ---------------- 3. HOLD-to-query mapping ----------------
+    st.markdown("### 3 · HOLD-to-Query Mapping — *Deterministic*")
+    if lineage_df is not None and not lineage_df.empty:
+        hold_map = lineage_df[lineage_df['Output Table'].astype(str).str.len() > 0]
+        if not hold_map.empty:
+            cols = [c for c in [
+                'Output Table', 'Output Role', 'Power BI Table Suggestion',
+                'Key Fields / BY / ACROSS',
+            ] if c in hold_map.columns]
+            show_table_or_info(hold_map[cols], "No HOLD tables detected.")
+        else:
+            st.info("No named HOLD tables detected (report likely writes straight to final output).")
+    else:
+        st.info("No staging steps detected.")
+
+    # ---------------- 4. Merge / join map ----------------
+    st.markdown("### 4 · Merge / Join Map — *Deterministic, + AI risk notes*")
+    if join_df is not None and not join_df.empty:
+        cols = [c for c in [
+            'Mapping Type', 'From Table', 'From Key', 'To Table', 'To Key',
+            'WebFOCUS Join Mode', 'Output HOLD',
+        ] if c in join_df.columns]
+        show_table_or_info(join_df[cols], "No joins detected.")
+    else:
+        st.success("No JOIN/MATCH FILE logic detected.")
+    relationships = ai.get('relationships') or []
+    if relationships:
+        st.write("**Risk notes (AI, grounded in the joins above):**")
+        st.dataframe(pd.DataFrame(relationships), use_container_width=True, hide_index=True)
+
+    # ---------------- 5. Power Query / SQL skeleton ----------------
+    st.markdown("### 5 · Power Query / SQL Skeleton — *Deterministic*")
+    st.caption("Generated from parsed structure only — review before running.")
+    sql_draft = generate_sql_view_draft(report_row, source_df, lineage_df, join_df, filter_df, formula_df)
+    st.code(sql_draft, language='sql')
+    st.download_button(
+        "Download .sql", data=sql_draft.encode('utf-8'),
+        file_name=f"{sql_view_name(report_row)}.sql", mime="text/sql",
+        key=f"bp_sql_dl_{report_key}",
+    )
+
+    # ---------------- 6 & 7. Visual blueprint + Slicers ----------------
+    visual_plan = build_deterministic_visual_plan(lineage_df, final_df, filter_df)
+
+    st.markdown("### 6 · Visual Blueprint — *Deterministic*")
+    main_visuals = [v for v in visual_plan if v['visual_type'] in {'Matrix', 'Table', 'Card'}]
+    if not main_visuals:
+        st.info("Not enough detected grouping/measure fields to propose a visual yet.")
+    for v in main_visuals:
+        parts = [f"**{v['visual_type']}**"]
+        for label in ('rows', 'columns', 'values', 'measures'):
+            if v.get(label):
+                parts.append(f"{label.title()}: {', '.join(v[label])}")
+        st.write(' — '.join(parts))
+        st.caption(v.get('purpose', ''))
+
+    st.markdown("### 7 · Slicer Recommendations — *Deterministic*")
+    slicer_visuals = [v for v in visual_plan if v['visual_type'] == 'Slicer']
+    if not slicer_visuals:
+        st.info("No simple `FIELD EQ 'value'` filters detected that map cleanly to a slicer.")
+    for v in slicer_visuals:
+        st.write(f"**Slicer:** {', '.join(v['fields'])} — default `{v['default_filter']}`")
+        st.caption(v.get('purpose', ''))
+
+    # ---------------- 8. Drillthrough mapping ----------------
+    st.markdown("### 8 · Drillthrough Mapping — *Deterministic, + AI notes*")
+    if drilldown_df is not None and not drilldown_df.empty:
+        cols = [c for c in ['raw_drilldown', 'target_report', 'parameter', 'fields'] if c in drilldown_df.columns]
+        show_table_or_info(drilldown_df[cols], "No drillthrough links detected.")
+    else:
+        st.info("No drillthrough/URL links detected.")
+    drill_notes = [n for n in (ai.get('presentation_notes') or []) if n.get('type') == 'drillthrough']
+    if drill_notes:
+        st.write("**AI notes:**")
+        for n in drill_notes:
+            st.write(f"- {n.get('description', '')} → {n.get('powerbi_equivalent', '')}")
+
+    # ---------------- 9. Conditional formatting plan ----------------
+    st.markdown("### 9 · Conditional Formatting Plan — *Deterministic, + AI notes*")
+    if conditional_formatting_df is not None and not conditional_formatting_df.empty:
+        cols = [c for c in ['column', 'condition', 'style'] if c in conditional_formatting_df.columns]
+        show_table_or_info(conditional_formatting_df[cols], "No conditional formatting rules detected.")
+    else:
+        st.info("No conditional formatting rules detected.")
+    cf_notes = [n for n in (ai.get('presentation_notes') or []) if n.get('type') == 'conditional_formatting']
+    if cf_notes:
+        st.write("**AI notes:**")
+        for n in cf_notes:
+            st.write(f"- {n.get('description', '')} → {n.get('powerbi_equivalent', '')}")
+
+    # ---------------- 10. Validation checklist ----------------
+    st.markdown("### 10 · Validation Checklist — *Deterministic*")
+    render_validation_checklist(report_row, join_df, final_df, drilldown_df)
+
+    # ---------------- 11. Manual review warnings ----------------
+    st.markdown("### 11 · Manual Review Warnings")
+    priority_checklist = ai.get('priority_checklist') or []
+    if priority_checklist:
+        for i, item in enumerate(priority_checklist, 1):
+            st.write(f"{i}. {item}")
+    else:
+        st.info("Generate the build plan for an AI-ranked priority list.")
+
+    for item in (ai.get('sequential_logic') or []):
+        st.warning(f"**{item.get('field', '')}** — {item.get('why_risky', '')}")
+        st.write(item.get('power_bi_approach', ''))
+
+    dax_measures = ai.get('dax_measures') or []
+    if dax_measures:
+        with st.expander("DAX measure candidates (from section 1's build layers)"):
+            for m in dax_measures:
+                name = m.get('name', 'Measure')
+                dax = m.get('dax', '').strip()
+                prefix = f"{name} ="
+                if dax.startswith(prefix):
+                    dax = dax[len(prefix):].strip()
+                st.code(f"{name} =\n{dax}", language='DAX')
+                if m.get('risk'):
+                    st.caption(f"⚠️ {m['risk']}")
+
+    for w in ((ai_result or {}).get('_validation_warnings') or []):
+        st.warning(f"⚠️ {w}")
+
+
+# ---------------------------------------------------------------------------
+# 3) CALL-SITE CHANGE
+#    Find this block inside your report_tabs rendering (near the bottom of
+#    the file, inside `if analysis_result:`):
+#
+#        with report_tabs[5]:
+#            render_power_bi_build_plan(report_row, source_df, lineage_df,
+#                join_df, filter_df, formula_df, mapping_df, final_df,
+#                field_df, drilldown_df, conditional_formatting_df)
+#
+#    Replace it with:
+#
+#        with report_tabs[5]:
+#            render_build_plan_tab(report_row, source_df, lineage_df,
+#                join_df, filter_df, formula_df, mapping_df, final_df,
+#                field_df, drilldown_df, conditional_formatting_df)
+#
+#    Also rename the tab label from "Power BI Build Plan" to "Build Plan" in:
+#
+#        report_tabs = st.tabs([
+#            "Start Here",
+#            "Sources & HOLD",
+#            "Joins, Filters & Parameters",
+#            "Calculations / Mappings",
+#            "Output & Drilldowns",
+#            "Build Plan",          # <-- renamed from "Power BI Build Plan"
+#        ])
+# ---------------------------------------------------------------------------
+
+
+# ---------------------------------------------------------------------------
+# NOTES / anything else worth adding?
+#
+# - Your 11 sections already cover the full pipeline end-to-end (build plan
+#   -> query order -> HOLD mapping -> joins -> PQ/SQL -> visuals -> slicers
+#   -> drillthrough -> conditional formatting -> validation -> risk list).
+#   I didn't add a 12th section — nothing else is missing structurally.
+#
+# - If you later want a single downloadable artifact per report (a Word/PDF
+#   "migration spec" combining all 11 sections instead of only the Excel
+#   workbook), that's an easy follow-on using the same cached `ai_result` +
+#   the deterministic dataframes you already have on hand here — happy to
+#   build that next if useful.
+#
+# - If your Streamlit version is older than 1.33 and @st.fragment isn't
+#   available, the fallback fix is to swap the top-level `st.tabs([...])`
+#   for a `st.radio(..., horizontal=True, key="report_tab_choice")` styled
+#   like tabs via CSS — radio buttons persist their selection through
+#   session_state on rerun, tabs currently don't reliably at this nesting
+#   depth. Say the word if you want that version instead.
+# ---------------------------------------------------------------------------
+
+
 
 
 def render_output_drilldowns_combined(report_row, final_df, drilldown_df, lineage_df):
