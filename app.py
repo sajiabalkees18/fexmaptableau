@@ -5890,7 +5890,8 @@ def render_build_plan_tab(
     if pq_steps:
         st.write("**Non-obvious steps beyond the staging chain above (AI):**")
         for i, step in enumerate(pq_steps, 1):
-            st.checkbox(step, key=f"bp_pq_{report_key}_{i}")
+            step_text = normalize_llm_text(step) if isinstance(step, (list, dict)) else str(step)
+            st.checkbox(step_text, key=f"bp_pq_{report_key}_{i}")
 
     # ---------------- 3. HOLD-to-query mapping ----------------
     st.markdown("### 3 · HOLD-to-Query Mapping — *Deterministic*")
@@ -5991,7 +5992,7 @@ def render_build_plan_tab(
     priority_checklist = ai.get('priority_checklist') or []
     if priority_checklist:
         for i, item in enumerate(priority_checklist, 1):
-            st.write(f"{i}. {item}")
+            st.write(f"{i}. {normalize_llm_text(item) if isinstance(item, (list, dict)) else item}")
     else:
         st.info("Generate the build plan for an AI-ranked priority list.")
 
