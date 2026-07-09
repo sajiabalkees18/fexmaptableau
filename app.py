@@ -6246,7 +6246,7 @@ if analysis_result:
                     "Joins, Filters & Parameters",
                     "Calculations / Mappings",
                     "Output & Drilldowns",
-                    "Power BI Build Plan",
+                    "Build Plan",
                 ])
 
                 with report_tabs[0]:
@@ -6265,7 +6265,7 @@ if analysis_result:
                     render_output_drilldowns_combined(report_row, final_df, drilldown_df, lineage_df)
 
                 with report_tabs[5]:
-                    render_power_bi_build_plan(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df, drilldown_df, conditional_formatting_df)
+                    render_build_plan_tab(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df, drilldown_df, conditional_formatting_df)    
 
         if errors:
             st.warning(f"{len(errors)} file(s) had errors.")
