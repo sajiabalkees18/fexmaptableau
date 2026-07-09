@@ -356,43 +356,13 @@ def _numeric_measure_candidates(field_df):
     return list(dict.fromkeys(candidates))[:15]
 
 
-def _sequential_logic_candidates(formula_df):
-    """Detects DEFINE/COMPUTE formulas that use WebFOCUS's LAST function —
-    these are row-order-dependent running totals/cumulative counts (e.g. a
-    MACHCNT-style field) and cannot be safely rebuilt as a plain SUM/COUNT
-    DAX measure. They need an Index + running-sum pattern in Power Query or
-    a window-function DAX measure instead, so they get flagged separately
-    rather than silently lumped in with ordinary numeric measures."""
-    candidates = []
-    if formula_df is None or formula_df.empty or 'Raw WebFOCUS Formula' not in formula_df.columns:
-        return candidates
-    seen = set()
-    for _, row in formula_df.iterrows():
-        formula = str(row.get('Raw WebFOCUS Formula', ''))
-        if re.search(r'\bLAST\b', formula, re.IGNORECASE):
-            field = str(row.get('Field Name', ''))
-            key = (field, formula[:200])
-            if key in seen:
-                continue
-            seen.add(key)
-            candidates.append({'field': field, 'formula': formula[:300]})
-    return candidates[:10]
-
-
-def build_ai_build_plan_payload(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df, drilldown_df=None, conditional_formatting_df=None):
+def build_ai_build_plan_payload(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df):
     """Builds a small, deduplicated JSON-ready summary of one report to send to
     the LLM. Deliberately avoids sending raw .fex text or every individual
     formula/filter row — only distinct table/field names, grouped counts, and
     the few genuinely high-risk items (MATCH FILE, JOIN TO ALL, oversized
     mapping tables) get full detail. This keeps the request to a few hundred
-    tokens even on large, complex reports.
-
-    Grounding note: every value placed in this payload comes directly from
-    the deterministic parser (real table/field names, real formula text, real
-    detected keys) — nothing here is guessed. The model is instructed to
-    never state a field/table/measure that isn't present in this payload, so
-    this payload itself is the citation surface: if something isn't in here,
-    it can't legitimately appear in the AI's output."""
+    tokens even on large, complex reports."""
 
     def col(df, name, default=''):
         return df[name] if df is not None and not df.empty and name in df.columns else pd.Series(dtype=str)
@@ -402,31 +372,18 @@ def build_ai_build_plan_payload(report_row, source_df, lineage_df, join_df, filt
         real = source_df[source_df.get('Notes', '') == 'Original report source'] if 'Notes' in source_df.columns else source_df
         sources = unique_text_values(real['Source Name'].dropna().astype(str).tolist())[:20]
 
-    hold_steps_all = []
-    across_detected = False
-    across_field = None
+    hold_steps = []
     if lineage_df is not None and not lineage_df.empty:
         for _, row in lineage_df.sort_values('Step #').iterrows():
             output_table = str(row.get('Output Table', '') or '').strip()
-            keys_text = str(row.get('Key Fields / BY / ACROSS', '') or '')
-            if 'ACROSS' in keys_text.upper() and not across_detected:
-                across_detected = True
-                match = re.search(r'ACROSS\s+([A-Za-z0-9_.]+)', keys_text, re.IGNORECASE)
-                across_field = match.group(1) if match else keys_text
             if not output_table:
                 continue
-            hold_steps_all.append({
+            hold_steps.append({
                 'table': output_table,
                 'does': str(row.get('What Happens In This Step', ''))[:80],
-                'keys': keys_text[:60],
+                'keys': str(row.get('Key Fields / BY / ACROSS', ''))[:60],
             })
-    total_hold_steps = len(hold_steps_all)
-    # Cap what we actually send — a report with many HOLD steps was still
-    # producing responses too large for the token budget even with the
-    # prompt's conciseness instructions, because the model felt obliged to
-    # cover everything it was given. Capping the input itself is more
-    # reliable than only asking the model to summarize.
-    hold_steps = hold_steps_all[:15]
+    hold_steps = hold_steps[:30]
 
     joins = []
     high_risk_joins = []
@@ -438,16 +395,10 @@ def build_ai_build_plan_payload(report_row, source_df, lineage_df, join_df, filt
                 'left': f"{row.get('From Table', '')}[{row.get('From Key', '')}]",
                 'right': f"{row.get('To Table', '')}[{row.get('To Key', '')}]",
             }
+            joins.append(entry)
             join_mode = str(row.get('WebFOCUS Join Mode', '')).upper()
             if mapping_type == 'MATCH FILE' or join_mode == 'JOIN TO ALL':
                 high_risk_joins.append({**entry, 'raw': str(row.get('Raw WebFOCUS Statement', ''))[:200]})
-            else:
-                joins.append(entry)
-    total_joins = len(joins) + len(high_risk_joins)
-    # Same reasoning as hold_steps: cap the ordinary (non-high-risk) joins we
-    # send, since high_risk_joins must always be covered in full and already
-    # tend to be a small subset.
-    joins = joins[:12]
 
     filter_summary = []
     flagged_filters = []
@@ -473,42 +424,20 @@ def build_ai_build_plan_payload(report_row, source_df, lineage_df, join_df, filt
             for part in ftype.split(' + '):
                 formula_type_counts[part] = formula_type_counts.get(part, 0) + 1
 
-    mapping_tables_all = []
+    mapping_tables = []
     if mapping_df is not None and not mapping_df.empty and 'Mapping Table Name' in mapping_df.columns:
         for name, group in mapping_df.groupby('Mapping Table Name'):
-            mapping_tables_all.append({
+            mapping_tables.append({
                 'name': name,
                 'rows': len(group),
                 'flag_large': len(group) > 100,
             })
-    total_mapping_tables = len(mapping_tables_all)
-    mapping_tables = mapping_tables_all[:10]
 
     final_shape = ''
     final_output = ''
     if final_df is not None and not final_df.empty:
         final_shape = str(final_df.iloc[0].get('Dataset Shape', ''))
         final_output = str(final_df.iloc[0].get('Recommended Final Dataset', ''))
-
-    conditional_formatting_rules = []
-    if conditional_formatting_df is not None and not conditional_formatting_df.empty:
-        for _, row in conditional_formatting_df.iterrows():
-            conditional_formatting_rules.append({
-                'column': str(row.get('column', '')),
-                'condition': str(row.get('condition', ''))[:100],
-                'style': str(row.get('style', ''))[:80],
-            })
-        conditional_formatting_rules = conditional_formatting_rules[:10]
-
-    drilldown_targets = []
-    if drilldown_df is not None and not drilldown_df.empty:
-        for _, row in drilldown_df.iterrows():
-            drilldown_targets.append({
-                'target_report': str(row.get('target_report', '')),
-                'parameter': str(row.get('parameter', '')),
-                'fields': str(row.get('fields', ''))[:80],
-            })
-        drilldown_targets = drilldown_targets[:10]
 
     return {
         'report_name': str(report_row.get('FEX Name', '')),
@@ -517,370 +446,60 @@ def build_ai_build_plan_payload(report_row, source_df, lineage_df, join_df, filt
         'output_type': str(report_row.get('Output Format', '')),
         'sources': sources,
         'hold_staging_steps': hold_steps,
-        'total_hold_staging_steps': total_hold_steps,
-        'across_detected': across_detected,
-        'across_field': across_field,
         'joins': joins,
-        'total_ordinary_joins': total_joins - len(high_risk_joins),
         'high_risk_joins': high_risk_joins,
         'filters_sample': filter_summary,
         'flagged_large_filters': flagged_filters,
         'formula_type_counts': formula_type_counts,
         'mapping_tables': mapping_tables,
-        'total_mapping_tables': total_mapping_tables,
         'numeric_measure_candidates': _numeric_measure_candidates(field_df),
-        'sequential_logic_candidates': _sequential_logic_candidates(formula_df),
-        'conditional_formatting_rules': conditional_formatting_rules,
-        'drilldown_targets': drilldown_targets,
     }
 
 
 AI_BUILD_PLAN_SYSTEM_PROMPT = """You are a senior BI migration engineer converting WebFOCUS reports to Power BI.
-You receive a compact structured JSON summary of one already-parsed report (sources, staging/HOLD steps, joins, filters, formula type counts, mapping tables, sequential/running-total formulas, conditional formatting rules, and drillthrough targets). You do not see the raw WebFOCUS code.
-
-GROUNDING RULE (most important rule in this prompt): every table name, field name, and value you state must come directly from this input JSON. Never invent, assume, or "fill in" a table/field/measure name that is not present in the payload. If a section of the input is empty, return an empty array/string for the matching output section — do not pad it with generic or plausible-sounding content. Treat the input JSON as the only source of truth available to you.
+You receive a compact structured JSON summary of one already-parsed report (sources, staging/HOLD steps, joins, filters, formula type counts, mapping tables). You do not see the raw WebFOCUS code.
 
 Return ONLY strict JSON (no markdown fences, no prose outside the JSON) with exactly these keys:
 - "executive_summary": 2-3 sentences in plain language, naming the real source/output tables given in the input.
-- "expected_grain": one sentence stating what a single row in the final output table represents, inferred from the BY/key fields across the staging and join data given. Name the actual field(s) from the input (e.g. "one row per SO_NBR + WO_NBR combination"). Never use vague placeholder phrasing like "the relevant key fields", "relevant fields", "key fields in the final output", or "appropriate fields" — those are not answers, they are hedges. If "across_detected" is true, the grain sentence MUST describe the output as a crosstab/matrix pivoted on the value of "across_field" (e.g. "one row per <named key fields>, with one column per <across_field> value") — never describe a report with across_detected=true as a simple flat/long table. If the grain truly cannot be tied to named fields in the input, say exactly "Grain requires manual confirmation" rather than writing a vague sentence that sounds like an answer but names nothing.
-- "recommended_build_layers": array of {"layer": "...", "use_for": "...", "reason": "..."}. layer must be one of: "SQL View", "Power Query", "Data Model Relationship", "DAX", "Manual Review". Cover only the layers actually relevant to this report's input — do not pad with layers that have nothing to do with what was given. If across_detected is true, one entry's use_for/reason must explicitly address unpivoting the crosstab (e.g. in Power Query) so it can be modeled as rows rather than columns.
-- "sql_view_plan": {"select_fields": [...], "risks": [...]}. select_fields must be a short realistic list of REAL table/column names likely needed in the final view (not "*"), and every field listed must appear somewhere else in the input JSON (sources, hold_staging_steps, joins, numeric_measure_candidates, etc) — never introduce a field name that isn't traceable to the input. Never include WebFOCUS parameter tokens (anything starting with "&", e.g. "&PARAMETER", "&DATEYYMD") in select_fields — those are runtime substitution values used in filter logic, not selectable columns; mention them in risks or power_query_steps instead if relevant. risks: at most 5 items, one sentence each, referencing actual tables/joins/mappings given.
-- "power_query_steps": at most 8 items. Do NOT restate or number through the staging/HOLD chain — the user already sees the exact, complete, ordered staging chain summarized in hold_staging_steps and does not need it repeated verbatim. Only include steps that need special handling beyond a simple load+filter: converting a hardcoded exclusion list to a lookup table, unpivoting an ACROSS/crosstab result back into rows, handling a MATCH FILE step's key mismatch, or similar non-obvious transformations tied to specific tables/fields in the input.
-- "dax_measures": array of {"name": "...", "dax": "...", "risk": "..."} for the numeric_measure_candidates given, plus a DISTINCTCOUNT measure for each key field that appears in high_risk_joins or the MATCH FILE step (useful for validating row counts before/after risky joins). Do NOT create a DAX measure for anything listed in sequential_logic_candidates — those are handled in the separate "sequential_logic" section below, never as a plain SUM/COUNT measure. For the table name inside the DAX expression, substitute the actual value provided in this payload's final_output_table field (e.g. if final_output_table is "final_Ncrdet", write "SUM(final_Ncrdet[field])") — never write the literal characters "final_output_table" itself, that is only the payload's field name, not a value to copy. "risk" should be empty string unless this specific measure sits downstream of a flagged risky join/MATCH FILE, in which case state briefly why the total shouldn't be trusted until grain is validated. IMPORTANT: "dax" must contain ONLY the expression body (e.g. "SUM(table[field])"), never repeating "name =" inside it — the caller will prepend "{name} =" itself.
-- "sequential_logic": for each item in sequential_logic_candidates, one entry {"field": "...", "why_risky": "...", "power_bi_approach": "..."}. why_risky must explain (in plain language, without naming WebFOCUS's LAST keyword mechanically) that this value depends on the row before it, so it can't be computed with a simple aggregation. power_bi_approach must recommend an Index column plus a running-sum pattern in Power Query, or a window-function-based DAX measure — and note this needs careful validation of row order before/after any load. If sequential_logic_candidates is empty, return an empty array.
-- "presentation_notes": for each item in conditional_formatting_rules, one entry {"type": "conditional_formatting", "description": "...", "powerbi_equivalent": "Conditional formatting rule on the matching column/measure"}. For each item in drilldown_targets, one entry {"type": "drillthrough", "description": "...", "powerbi_equivalent": "Drillthrough page or navigation button using the noted parameter field"}. "description" MUST be a real plain-English sentence naming the specific column and target report/parameter involved (e.g. "The WCTR column links to LABWHR.fex, passing WO_NBR, to show actual labor hours for that work center."). NEVER write "description" as a raw comma-separated dump of the input's field/token list (e.g. never write something like "URL, http, focweb8, ibi_apps, WFServlet, IBIF_ex, PARAMETER, IBIC_server") — that is not a description, it is an unprocessed echo of the input and provides no migration guidance. If several drilldown_targets entries share the same target_report and parameter, describe them together in one sentence rather than repeating near-identical rows. These are presentation/UX behaviors, not data-model concerns — never fold them into dax_measures or recommended_build_layers. If both inputs are empty, return an empty array.
-- "relationships": at most 10 entries of {"from": "...", "to": "...", "note": "..."}. Every entry in high_risk_joins must appear here with a one-sentence note on the specific risk (MATCH FILE OLD/NEW/AFTER/MORE behavior, or JOIN TO ALL cardinality). The joins array may be truncated from total_ordinary_joins — include only the most notable few of the ordinary joins shown individually, and summarize the rest using the accurate remaining count (e.g. if total_ordinary_joins is 12 and 5 are shown individually, one entry with from: "various", to: "various", note: "7 additional standard joins on similar keys with no unusual risk.").
-- "priority_checklist": 5 to 8 items, ordered most-risky first, one sentence each. Prioritize: duplicate/ambiguous table names, MATCH FILE logic, any sequential/running-total field, any large hardcoded value-exclusion filters (suggest a parameter/lookup table instead), any oversized mapping/lookup tables, then general row-count/total validation last.
-- "estimated_workload_reduction": {"value": "...", "basis": "..."}. This estimates reduction in migration PLANNING/ANALYSIS effort only (figuring out the source structure, joins, risks, and build layers) — never imply it covers total build, testing, or validation effort. value is a short label such as "~40%" or a tight range like "35-45%". basis must be one concrete sentence grounded in the counts actually present in this payload (e.g. number of staging steps consolidated into one view, number of duplicate-pattern formulas replaced by a single reusable measure, number of joins/mapping tables that no longer need manual rebuilding) — never state a percentage without naming the specific counted thing(s) behind it. Do not claim a number you cannot tie to a concrete count in the input.
+- "sql_view_plan": {"select_fields": [...], "risks": [...]}. select_fields must be a short realistic list of fields likely needed in the final view based on the input (not "*"). risks must reference the actual tables/joins/mappings given, not generic advice.
+- "power_query_steps": array of short imperative steps that name real tables/fields from the input.
+- "dax_measures": array of {"name": "...", "dax": "..."} for the numeric_measure_candidates given, using final_output_table as the table name in the DAX.
+- "relationships": array of {"from": "...", "to": "...", "note": "..."} built from the joins given. Every entry in high_risk_joins must appear here with a note explaining the specific risk (MATCH FILE OLD/NEW/AFTER/MORE behavior, or JOIN TO ALL cardinality).
+- "priority_checklist": 5 to 8 items, ordered most-risky first. Prioritize: duplicate/ambiguous table names, MATCH FILE logic, any flagged_large_filters (suggest a parameter/lookup table instead), any mapping_tables with flag_large true, then general row-count/total validation last.
 
 Rules:
 - Never invent table or field names that are not present in the input JSON.
 - If a section has no supporting input, return an empty array for it rather than guessing or padding with generic text.
 - Be specific and concrete; avoid boilerplate phrases like "verify data types" unless tied to a named field.
-- Never reference the input JSON's own key names (e.g. "flagged_large_filters", "high_risk_joins", "hold_staging_steps") inside any user-facing text. Describe what they mean in plain English instead — e.g. say "the SO_NBR exclusion filter" or "the AOP3-to-DSALE MATCH FILE step", not the field name that held that data.
-- MATCH FILE is not a SQL join. Each side of a MATCH FILE has its own separate keys (shown in the input as "left" and "right"), and WebFOCUS matches them positionally — never claim both sides share one combined/composite key unless the exact same field names genuinely appear on both sides. If the two sides have different key field names (e.g. left is SO_NBR+WO_NBR, right is ORDER_NBR), state each side's real keys separately and flag the actual matching mechanism as needing manual confirmation rather than presenting it as a normal equi-join.
-- The whole response must stay well under the output token budget even for reports with many joins/staging steps — this matters more than exhaustive per-item coverage. When in doubt, summarize routine items collectively and spend the detail budget only on the genuinely risky ones.
 """
 
 
-def _extract_response_text(response):
-    """Best-effort text extraction across Responses API shapes. Some SDK
-    versions/models expose .output_text directly; others require walking
-    response.output[].content[].text. Returns '' if nothing is found."""
-    text = getattr(response, 'output_text', '') or ''
-    if text.strip():
-        return text
-
-    try:
-        chunks = []
-        for item in getattr(response, 'output', []) or []:
-            for content in getattr(item, 'content', []) or []:
-                piece = getattr(content, 'text', None)
-                if piece:
-                    chunks.append(piece)
-        return '\n'.join(chunks)
-    except Exception:
-        return ''
-
-
-# Phrases that sound like an answer but name no actual field — the model
-# sometimes writes these instead of either naming real fields or using the
-# exact "Grain requires manual confirmation" fallback. Checked case-insensitively.
-_GRAIN_HEDGE_PHRASES = [
-    'the relevant key field',
-    'relevant key field',
-    'relevant field',
-    'key fields in the final output',
-    'appropriate field',
-    'the necessary field',
-    'applicable field',
-]
-_GRAIN_FALLBACK_TEXT = 'grain requires manual confirmation'
-
-
-def _grain_is_vague_hedge(grain_text):
-    """True if the model wrote a hedge phrase instead of naming real fields
-    or using the exact fallback sentence."""
-    text = str(grain_text or '').strip().lower()
-    if not text:
-        return False
-    if text == _GRAIN_FALLBACK_TEXT:
-        return False
-    return any(phrase in text for phrase in _GRAIN_HEDGE_PHRASES)
-
-
-def _count_high_risk_joins_covered(data, payload):
-    """Counts how many of the payload's high_risk_joins appear to be
-    represented in the model's relationships output. Matching is loose
-    (by table name substring) since the model rephrases field brackets —
-    this is a sanity cross-check, not an exact-match requirement."""
-    high_risk = payload.get('high_risk_joins') or []
-    relationships = data.get('relationships') or []
-    if not high_risk:
-        return 0, 0
-
-    rel_text_blob = ' '.join(
-        f"{r.get('from', '')} {r.get('to', '')} {r.get('note', '')}".upper()
-        for r in relationships
-        if isinstance(r, dict)
-    )
-
-    covered = 0
-    for join in high_risk:
-        left_table = str(join.get('left', '')).split('[')[0].strip().upper()
-        right_table = str(join.get('right', '')).split('[')[0].strip().upper()
-        if (left_table and left_table in rel_text_blob) or (right_table and right_table in rel_text_blob):
-            covered += 1
-
-    return covered, len(high_risk)
-
-
-def validate_ai_build_plan_result(data, payload):
-    """Lightweight post-generation grounding check. Does not block or alter
-    the result — just attaches a list of warning strings under
-    '_validation_warnings' so the UI can flag anything the model may have
-    gotten wrong (a vague grain hedge, or a high-risk join dropped from the
-    relationships table) without silently trusting the first response."""
-    warnings = []
-
-    grain = data.get('expected_grain', '')
-    if _grain_is_vague_hedge(grain):
-        warnings.append(
-            f"Expected grain looks like a vague hedge rather than a real answer: \"{grain}\". "
-            "It should either name the actual key fields or say exactly "
-            "\"Grain requires manual confirmation\"."
-        )
-
-    covered, total = _count_high_risk_joins_covered(data, payload)
-    if total and covered < total:
-        warnings.append(
-            f"Only {covered} of {total} high-risk joins/MATCH FILE steps detected in the source "
-            "appear to be reflected in the Relationships table below — check the raw Join Match "
-            "sheet for the ones that may be missing."
-        )
-
-    workload = data.get('estimated_workload_reduction') or {}
-    if workload.get('value') and not str(workload.get('basis', '')).strip():
-        warnings.append(
-            "The workload reduction estimate has no stated basis — treat the percentage as "
-            "unverified until a reason is given."
-        )
-
-    return warnings
-
-
-def _looks_truncated(raw_text):
-    """Heuristic fallback for truncation detection. The API's own
-    status/incomplete_reason fields are the authoritative signal when
-    present, but some SDK/response shapes don't surface them reliably — this
-    catches large reports (many HOLD tables/joins, e.g. an 8-table chain)
-    that produce a real, non-empty response that simply stops mid-string
-    instead of closing out the JSON."""
-    text = (raw_text or '').strip()
-    if not text:
-        return False
-    text_no_fence = text[:-3].rstrip() if text.endswith('```') else text
-    return not text_no_fence.endswith('}')
-
-
-def _trim_payload_for_retry(payload):
-    """Produces a more heavily capped copy of the payload for a single
-    automatic retry after a truncated response. Very large reports can still
-    overflow the token budget even after raising it — cutting the input
-    further is more reliable than raising the cap indefinitely."""
-    trimmed = dict(payload)
-    if trimmed.get('hold_staging_steps'):
-        trimmed['hold_staging_steps'] = trimmed['hold_staging_steps'][:8]
-    if trimmed.get('joins'):
-        trimmed['joins'] = trimmed['joins'][:6]
-    if trimmed.get('mapping_tables'):
-        trimmed['mapping_tables'] = trimmed['mapping_tables'][:5]
-    if trimmed.get('filters_sample'):
-        trimmed['filters_sample'] = trimmed['filters_sample'][:10]
-    return trimmed
-
-
-def _call_ai_build_plan_once(client, model, payload, max_output_tokens):
-    """Single API call + parse attempt. Returns (data_or_none, raw_text, response)."""
-    user_prompt = json.dumps(payload, ensure_ascii=False)
-    response = client.responses.create(
-        model=model,
-        input=[
-            {"role": "system", "content": AI_BUILD_PLAN_SYSTEM_PROMPT},
-            {"role": "user", "content": user_prompt},
-        ],
-        temperature=0.1,
-        max_output_tokens=max_output_tokens,
-    )
-    raw_text = _extract_response_text(response)
-    data = parse_llm_json(raw_text)
-    return data, raw_text, response
-
-
-def _response_was_truncated(response, raw_text, data):
-    """Checks both the API's own truncation signal and the text-shape
-    heuristic, since the former isn't always present/reliable across SDK
-    versions and response shapes — this is exactly the gap that let a
-    truncated response fall through to a confusing generic parse error
-    instead of the friendlier truncation message."""
-    if data:
-        return False
-    status = getattr(response, 'status', None)
-    incomplete_details = getattr(response, 'incomplete_details', None)
-    incomplete_reason = getattr(incomplete_details, 'reason', None) if incomplete_details else None
-    if status == 'incomplete' and incomplete_reason == 'max_output_tokens':
-        return True
-    return _looks_truncated(raw_text)
-
-
 def generate_ai_build_plan(client, model, payload):
-    """API call(s) for one report. Returns a dict matching the schema in
-    AI_BUILD_PLAN_SYSTEM_PROMPT, or a dict with an 'error' key on failure.
-
-    If the first attempt is truncated (detected via the API's own signal OR
-    a text-shape heuristic, since large reports don't always trip the
-    former reliably), automatically retries once with a more heavily capped
-    payload before giving up. On success, also runs
-    validate_ai_build_plan_result and attaches any warnings under
-    '_validation_warnings' rather than failing silently."""
-    # Raised from 8000: even with the payload already capped, reports with
-    # many HOLD steps/joins (e.g. an 8-table chain like Oofileax) can still
-    # need more room to finish the JSON.
-    max_output_tokens = 12000
+    """Single on-demand API call. Returns a dict matching the schema in
+    AI_BUILD_PLAN_SYSTEM_PROMPT, or a dict with an 'error' key on failure."""
+    user_prompt = json.dumps(payload, ensure_ascii=False)
 
     try:
-        data, raw_text, response = _call_ai_build_plan_once(client, model, payload, max_output_tokens)
-
-        if _response_was_truncated(response, raw_text, data):
-            trimmed_payload = _trim_payload_for_retry(payload)
-            data, raw_text, response = _call_ai_build_plan_once(client, model, trimmed_payload, max_output_tokens)
-
-            if data:
-                data['_validation_warnings'] = validate_ai_build_plan_result(data, payload)
-                data['_validation_warnings'].append(
-                    "This report is large enough that the first attempt was cut off; a retry with a "
-                    "trimmed input succeeded. Some routine (non-high-risk) joins/staging steps may be "
-                    "summarized more briefly than usual — check the raw Join Match / Staging Chain sheets "
-                    "for full detail."
-                )
-                return data
-
-            if _response_was_truncated(response, raw_text, data):
-                return {
-                    'error': (
-                        'The model response was cut off by the token limit twice in a row, even after '
-                        'retrying with a trimmed input. This report has an unusually large amount of '
-                        'staging/join complexity — try Regenerate, or reduce the token/complexity caps '
-                        'further in the code for reports like this one.'
-                    )
-                }
-
-            preview = raw_text.strip()[:300] if raw_text.strip() else '(empty response — likely a refusal or an unrecognized response shape)'
-            return {'error': f'Model did not return parseable JSON after retry. Raw output preview: {preview}'}
-
+        response = client.responses.create(
+            model=model,
+            input=[
+                {"role": "system", "content": AI_BUILD_PLAN_SYSTEM_PROMPT},
+                {"role": "user", "content": user_prompt},
+            ],
+            temperature=0.1,
+            max_output_tokens=1400,
+        )
+        data = parse_llm_json(response.output_text)
         if not data:
-            preview = raw_text.strip()[:300] if raw_text.strip() else '(empty response — likely a refusal or an unrecognized response shape)'
-            return {'error': f'Model did not return parseable JSON. Raw output preview: {preview}'}
-
-        data['_validation_warnings'] = validate_ai_build_plan_result(data, payload)
+            return {'error': 'Model did not return parseable JSON.'}
         return data
     except Exception as e:
         return {'error': f'LLM error: {e}'}
 
 
-def _parse_across_field_from_lineage(lineage_df):
-    """Finds the ACROSS field name from the deterministic lineage data (not
-    from the LLM). Returns '' if no ACROSS step was detected."""
-    if lineage_df is None or lineage_df.empty or 'Key Fields / BY / ACROSS' not in lineage_df.columns:
-        return ''
-    for keys_text in lineage_df['Key Fields / BY / ACROSS'].dropna().astype(str):
-        match = re.search(r'\bACROSS\s+([A-Za-z0-9_.]+)', keys_text, re.IGNORECASE)
-        if match:
-            return match.group(1)
-    return ''
-
-
-def _parse_slicer_candidates_from_filters(filter_df, max_slicers=3):
-    """Finds simple 'FIELD EQ literal' filters that map cleanly onto a
-    Power BI slicer with a default value. Deterministic — built from the
-    already-parsed filter/expression data, not from the LLM."""
-    candidates = []
-    if filter_df is None or filter_df.empty or 'Expression' not in filter_df.columns:
-        return candidates
-
-    seen_fields = set()
-    for expr in filter_df['Expression'].dropna().astype(str):
-        match = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s+EQ\s+'([^']+)'\s*$", expr, re.IGNORECASE)
-        if not match:
-            continue
-        field, value = match.group(1), match.group(2)
-        if field.upper() in seen_fields:
-            continue
-        seen_fields.add(field.upper())
-        candidates.append({'field': field, 'default_value': value})
-        if len(candidates) >= max_slicers:
-            break
-
-    return candidates
-
-
-def build_deterministic_visual_plan(lineage_df, final_df, filter_df):
-    """Builds a concrete Power BI visual plan (Matrix/Table + Slicer + Card)
-    using only fields already extracted deterministically elsewhere in this
-    app (final_dataset_plan's category/measure columns, the lineage ACROSS
-    detection, and simple EQ filters). No LLM call, no new field names —
-    every field named here already exists in one of these dataframes, so
-    this carries the same zero-hallucination guarantee as the other
-    rule-based sections."""
-    if final_df is None or final_df.empty:
-        return []
-
-    final_row = final_df.iloc[0]
-    category_fields = [f.strip() for f in str(final_row.get('Legend / Category Fields', '')).split(',') if f.strip()]
-    measure_fields = [f.strip() for f in str(final_row.get('Measures / Value Columns', '')).split(',') if f.strip()]
-    across_field = _parse_across_field_from_lineage(lineage_df)
-
-    # The ACROSS field sometimes also gets picked up as a BY/category field
-    # by the row-level regex elsewhere in the parser; keep it out of "rows"
-    # since it belongs in "columns" for a crosstab-shaped visual.
-    row_fields = [f for f in category_fields if f.upper() != across_field.upper()]
-
-    visuals = []
-
-    if row_fields or across_field or measure_fields:
-        visual_type = 'Matrix' if across_field else 'Table'
-        visuals.append({
-            'visual_type': visual_type,
-            'rows': row_fields or ['(confirm grouping fields)'],
-            'columns': [across_field] if across_field else [],
-            'values': measure_fields or ['(confirm numeric measure fields)'],
-            'purpose': (
-                f"Rebuilds the original {across_field} crosstab in Power BI." if across_field
-                else "Rebuilds the report's detail/summary rows in Power BI."
-            ),
-        })
-
-    for slicer in _parse_slicer_candidates_from_filters(filter_df):
-        visuals.append({
-            'visual_type': 'Slicer',
-            'fields': [slicer['field']],
-            'default_filter': slicer['default_value'],
-            'purpose': f"Replaces the hardcoded {slicer['field']} EQ '{slicer['default_value']}' filter with a user-adjustable slicer.",
-        })
-
-    if measure_fields:
-        visuals.append({
-            'visual_type': 'Card',
-            'measures': measure_fields[:3],
-            'purpose': "Quick summary total(s) for report users, above the main visual.",
-        })
-
-    return visuals
-
-
-def render_ai_build_plan(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df, drilldown_df=None, conditional_formatting_df=None):
+def render_ai_build_plan(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df):
     st.markdown(
-        "Generates a migration plan **specific to this report's actual tables, joins, and fields** using the OpenAI API — "
+        "Generates a build plan **specific to this report's actual tables, joins, and fields** using the OpenAI API — "
         "one call per report, cached for this session so re-viewing the tab doesn't re-spend tokens."
     )
 
@@ -898,14 +517,13 @@ def render_ai_build_plan(report_row, source_df, lineage_df, join_df, filter_df, 
     col_gen, col_regen = st.columns([0.5, 0.5])
     with col_gen:
         generate_clicked = st.button(
-            "Generate Power BI Migration Plan" if report_key not in cache else "Regenerate Power BI Migration Plan",
+            "Generate AI build plan" if report_key not in cache else "Regenerate AI build plan",
             key=f"ai_build_plan_btn_{report_key}",
         )
 
     if generate_clicked:
         payload = build_ai_build_plan_payload(
-            report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df,
-            drilldown_df, conditional_formatting_df,
+            report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df
         )
         with st.spinner("Calling OpenAI (one request for this report)..."):
             result = generate_ai_build_plan(client, "gpt-5.4-mini", payload)
@@ -913,60 +531,18 @@ def render_ai_build_plan(report_row, source_df, lineage_df, join_df, filter_df, 
 
     result = cache.get(report_key)
     if result is None:
-        st.info("Click the button above to generate an AI-enhanced migration plan for this report.")
+        st.info("Click the button above to generate an AI-enhanced plan for this report.")
         return
 
     if result.get('error'):
         st.error(result['error'])
         return
 
-    validation_warnings = result.get('_validation_warnings') or []
-    for warning_text in validation_warnings:
-        st.warning(f"⚠️ Validation check: {warning_text}")
-
-    workload = result.get('estimated_workload_reduction') or {}
-    if workload.get('value'):
-        st.metric("Estimated planning-effort reduction", workload.get('value', ''))
-        if workload.get('basis'):
-            st.caption(workload['basis'])
-        st.caption("This estimates time saved on migration *planning/analysis*, not total build-and-validate effort.")
-
     st.markdown("#### Executive Summary")
     st.write(result.get('executive_summary', '') or "Not returned.")
-    grain = result.get('expected_grain', '')
-    if grain:
-        st.info(f"**Expected grain:** {grain}")
-
-    build_layers = result.get('recommended_build_layers') or []
-    if build_layers:
-        st.markdown("#### Build Layer Decision")
-        st.dataframe(pd.DataFrame(build_layers), use_container_width=True, hide_index=True)
-
-    st.markdown("#### Recommended Visual Plan")
-    st.caption("Built deterministically from the fields already detected for this report (not generated by the AI), so field names here are guaranteed to be real.")
-    visual_plan = build_deterministic_visual_plan(lineage_df, final_df, filter_df)
-    if not visual_plan:
-        st.info("Not enough detected grouping/measure fields to propose a visual plan yet.")
-    for visual in visual_plan:
-        label_parts = [f"**{visual['visual_type']}**"]
-        if visual.get('rows'):
-            label_parts.append(f"Rows: {', '.join(visual['rows'])}")
-        if visual.get('columns'):
-            label_parts.append(f"Columns: {', '.join(visual['columns'])}")
-        if visual.get('values'):
-            label_parts.append(f"Values: {', '.join(visual['values'])}")
-        if visual.get('fields'):
-            label_parts.append(f"Field: {', '.join(visual['fields'])}")
-        if visual.get('default_filter'):
-            label_parts.append(f"Default filter: {visual['default_filter']}")
-        if visual.get('measures'):
-            label_parts.append(f"Measures: {', '.join(visual['measures'])}")
-        st.write(' — '.join(label_parts))
-        st.caption(visual.get('purpose', ''))
 
     sql_plan = result.get('sql_view_plan') or {}
-    st.markdown("#### SQL / Power Query Build Plan")
-    st.caption("Source extraction and reusable field list — lands in a SQL view, a Power Query staging step, or both, per the Build Layer Decision above.")
+    st.markdown("#### SQL View Plan")
     fields = sql_plan.get('select_fields') or []
     if fields:
         st.write("**Suggested SELECT fields:** " + ', '.join(fields))
@@ -974,11 +550,10 @@ def render_ai_build_plan(report_row, source_df, lineage_df, join_df, filter_df, 
     for r in risks:
         st.warning(r)
 
-    st.markdown("#### Power Query Notes")
-    st.caption("Only non-obvious steps beyond the staging chain already detected for this report (exclusion lookups, pivots, MATCH FILE handling, etc.).")
+    st.markdown("#### Power Query Steps")
     pq_steps = result.get('power_query_steps') or []
     if not pq_steps:
-        st.info("No additional Power Query notes returned.")
+        st.info("No Power Query steps returned.")
     for idx, step in enumerate(pq_steps, start=1):
         st.checkbox(step, key=f"ai_pq_{report_key}_{idx}")
 
@@ -988,30 +563,8 @@ def render_ai_build_plan(report_row, source_df, lineage_df, join_df, filter_df, 
         st.info("No DAX measure candidates returned.")
     for measure in dax_measures:
         name = measure.get('name', 'Measure')
-        dax = measure.get('dax', '').strip()
-        # Defensive cleanup: if the model still echoed "name =" inside the
-        # expression body despite the prompt instruction, strip it so the
-        # rendered code block doesn't show the measure name twice.
-        prefix = f"{name} ="
-        if dax.startswith(prefix):
-            dax = dax[len(prefix):].strip()
-        risk_note = measure.get('risk', '')
+        dax = measure.get('dax', '')
         st.code(f"{name} =\n{dax}", language='DAX')
-        if risk_note:
-            st.caption(f"⚠️ {risk_note}")
-
-    sequential_logic = result.get('sequential_logic') or []
-    if sequential_logic:
-        st.markdown("#### Sequential / Running-Total Logic")
-        st.caption("These fields depend on row order and can't be rebuilt as a plain SUM/COUNT measure.")
-        for item in sequential_logic:
-            st.warning(f"**{item.get('field', '')}** — {item.get('why_risky', '')}")
-            st.write(item.get('power_bi_approach', ''))
-
-    presentation_notes = result.get('presentation_notes') or []
-    if presentation_notes:
-        st.markdown("#### Presentation & Drillthrough Notes")
-        st.dataframe(pd.DataFrame(presentation_notes), use_container_width=True, hide_index=True)
 
     st.markdown("#### Relationships")
     relationships = result.get('relationships') or []
@@ -1562,100 +1115,38 @@ def extract_join_match_mapping(text):
         first_table = match.group(1)
         block = match.group(2)
         all_tables = [first_table] + re.findall(r'\bFILE\s+(\S+)', block, re.IGNORECASE)
-
-        # The block contains a PRINT/BY section for the first file, then an
-        # inner "FILE <name>" line marking the start of the second file's
-        # own PRINT/BY section. Splitting here (rather than grabbing every
-        # BY clause in the whole block indiscriminately) is what lets us
-        # correctly attribute each side's real keys instead of fabricating
-        # a fake shared composite key from both sides' BY clauses combined.
-        second_file_match = re.search(r'\bFILE\s+(\S+)', block, re.IGNORECASE)
-        if second_file_match:
-            first_segment = block[:second_file_match.start()]
-            second_segment = block[second_file_match.start():]
-            second_table_name = second_file_match.group(1)
-        else:
-            first_segment = block
-            second_segment = ''
-            second_table_name = ''
-
-        from_keys = re.findall(r'\bBY\s+([A-Za-z_][\w.]*)', first_segment, re.IGNORECASE)
-        to_keys = re.findall(r'\bBY\s+([A-Za-z_][\w.]*)', second_segment, re.IGNORECASE)
-
+        keys = re.findall(r'\bBY\s+([A-Za-z_][\w.]*)', block, re.IGNORECASE)
         hold = ''
         hold_match = re.search(r'\b(?:HOLD|PCHOLD)\s+AS\s+([A-Za-z0-9_][\w-]*)', block, re.IGNORECASE)
 
         if hold_match:
             hold = hold_match.group(1)
 
-        to_table_display = second_table_name or ', '.join(dict.fromkeys(all_tables[1:]))
-
         rows.append({
             'mapping_type': 'MATCH FILE',
             'from_table': first_table,
-            'from_key': ', '.join(dict.fromkeys(from_keys)),
+            'from_key': ', '.join(keys),
             'join_type': 'MATCH',
-            'to_table': to_table_display,
-            'to_key': ', '.join(dict.fromkeys(to_keys)),
+            'to_table': ', '.join(dict.fromkeys(all_tables[1:])),
+            'to_key': ', '.join(keys),
             'output_hold': hold,
             'raw_statement': normalize_expression(match.group(0)),
             'power_bi': 'Use Power Query append/merge or model relationships depending on MATCH logic and AFTER/MORE usage.',
             'suggested_power_bi_type': 'Power Query staging query / dataflow',
             'suggested_power_bi_expression_action': suggest_match_power_bi_action(
                 first_table,
-                to_table_display,
-                f"{', '.join(dict.fromkeys(from_keys))} (left) / {', '.join(dict.fromkeys(to_keys))} (right) — not a shared composite key",
+                ', '.join(dict.fromkeys(all_tables[1:])),
+                ', '.join(keys),
                 hold,
             ),
             'needs_manual_review': 'Yes',
-            'review_reason': 'MATCH FILE behavior depends on full OLD/NEW/AFTER/MORE logic and should be manually rebuilt as merge, append, or staging logic. The two sides are matched positionally by WebFOCUS, not necessarily via a literal shared key — verify the actual matching mechanism before implementing as a SQL join.',
+            'review_reason': 'MATCH FILE behavior depends on full OLD/NEW/AFTER/MORE logic and should be manually rebuilt as merge, append, or staging logic.',
             'confidence': 'Medium',
         })
 
     return rows
 
 
-
-
-def extract_conditional_formatting(text):
-    """Extracts WebFOCUS DEFMACRO/STYLE conditional formatting rules.
-    Deterministic — no LLM involved, so this is free and always exact. The
-    results are fed into the AI build plan payload (presentation_notes)
-    rather than shown as a separate standalone section."""
-    rule_conditions = {}
-    for name, condition in re.findall(
-        r'DEFMACRO\s*=\s*([A-Za-z0-9_]+)\s*,\s*MACTYPE\s*=\s*RULE\s*,\s*WHEN\s*=\s*(.+?)\s*,\$',
-        text,
-        re.IGNORECASE
-    ):
-        rule_conditions[name.upper()] = normalize_expression(condition)
-
-    formatting_rows = []
-    seen = set()
-
-    for match in re.finditer(
-        r'TYPE\s*=\s*DATA\s*,\s*COLUMN\s*=\s*([A-Za-z0-9_]+)\s*,\s*(.*?)MACRO\s*=\s*([A-Za-z0-9_]+)\s*,\$',
-        text,
-        re.IGNORECASE
-    ):
-        column = match.group(1)
-        style_attrs = normalize_expression(match.group(2)).rstrip(', ')
-        macro_name = match.group(3).upper()
-        condition = rule_conditions.get(macro_name, '(condition not found)')
-
-        key = (column, style_attrs, macro_name)
-        if key in seen:
-            continue
-        seen.add(key)
-
-        formatting_rows.append({
-            'column': column,
-            'condition': condition,
-            'style': style_attrs,
-            'macro_name': macro_name,
-        })
-
-    return formatting_rows
 
 
 def extract_drilldowns(text):
@@ -1682,18 +1173,7 @@ def extract_drilldowns(text):
             context = text[max(0, match.start() - 160): min(len(text), match.end() + 220)]
             params = extract_parameters(context)
             fields = extract_candidate_fields(context, set())
-            # Dedup key deliberately excludes 'raw': the three patterns above
-            # (URL=, IBIF_ex=, FOCEXURL=) frequently match different
-            # sub-pieces of the SAME underlying drillthrough statement (e.g.
-            # one style block with both URL= and IBIF_ex= in it). Since each
-            # pattern's match text differs even though the surrounding
-            # context — and therefore the target/params/fields — is
-            # identical, keying on 'raw' let near-duplicate rows through.
-            # Keying on the extracted target/params/fields instead collapses
-            # those into a single row, while still allowing genuinely
-            # distinct drillthroughs (different target or different fields)
-            # to appear as separate rows.
-            key = (target, tuple(params), tuple(fields))
+            key = (raw, target, tuple(params), tuple(fields))
             if key in seen:
                 continue
             seen.add(key)
@@ -1995,12 +1475,9 @@ def recommend_final_dataset(parsed):
     has_across = any('ACROSS' in row.get('Key Fields / BY / ACROSS', '').upper() for row in parsed.get('hold_lineage', []))
     has_graph = any(row.get('Step Type') == 'GRAPH' for row in parsed.get('hold_lineage', []))
 
-    if has_across:
-        shape = 'Matrix / crosstab (ACROSS pivot detected)'
-        reason = 'WebFOCUS uses ACROSS to pivot a field into columns. This is a wide/crosstab shape, not a long table — Power BI should either mirror it in a Matrix visual, or unpivot the ACROSS field back into rows in Power Query if a flat fact table is preferred.'
-    elif len([m for m in measures.split(', ') if m]) > 1:
+    if has_across or len([m for m in measures.split(', ') if m]) > 1:
         shape = 'Long / unpivoted'
-        reason = 'WebFOCUS uses multiple measures. Power BI stacked charts usually work best when category/type is stored as rows.'
+        reason = 'WebFOCUS uses multiple measures or ACROSS-style categories. Power BI stacked charts usually work best when category/type is stored as rows.'
     else:
         shape = 'Wide or standard fact table'
         reason = 'Detected output can likely be rebuilt as a normal fact/dimension model table without forced unpivoting.'
@@ -2195,7 +1672,6 @@ def parse_fex(fex_text):
         'final_dataset_plan': [],
         'power_bi_build_plan': [],
         'drilldowns': [],
-        'conditional_formatting': [],
     }
 
     table_src = re.findall(r'TABLE\s+FILE\s+(\S+)', text, re.IGNORECASE)
@@ -2339,7 +1815,6 @@ def parse_fex(fex_text):
     result['final_dataset_plan'] = recommend_final_dataset(result)
     result['power_bi_build_plan'] = build_power_bi_plan(result)
     result['drilldowns'] = extract_drilldowns(text)
-    result['conditional_formatting'] = extract_conditional_formatting(text)
 
     return result
 
@@ -2648,11 +2123,11 @@ def build_validation_rows_raw(
         'Always',
     )
 
-    if str(dataset_shape or '').startswith('Long') or 'ACROSS' in str(dataset_shape or '').upper() or 'CROSSTAB' in str(dataset_shape or '').upper():
+    if str(dataset_shape or '').startswith('Long'):
         add_check(
             'Report Logic Validation',
-            'Confirm unpivoted/crosstab category rows match the original stacked/matrix output.',
-            'Long/unpivoted or crosstab dataset detected',
+            'Confirm unpivoted delay/category rows match the original stacked/matrix output.',
+            'Long/unpivoted dataset detected',
         )
 
     if has_drilldown:
@@ -2706,7 +2181,6 @@ def build_display_tables(parsed_results, duplicate_records, allowed_program_name
     final_dataset_rows = []
     build_plan_rows = []
     drilldown_rows = []
-    conditional_formatting_rows = []
     validation_rows = []
 
     for folder, fex_name, parsed in parsed_results:
@@ -2881,11 +2355,6 @@ def build_display_tables(parsed_results, duplicate_records, allowed_program_name
             row.update(item)
             drilldown_rows.append(row)
 
-        for item in parsed.get('conditional_formatting', []):
-            row = {'File Path': folder, 'File Name': fex_name}
-            row.update(item)
-            conditional_formatting_rows.append(row)
-
     matched_lookup = defaultdict(list)
     for ra_program, fex_name in matched_pairs:
         matched_lookup[ra_program].append(fex_name)
@@ -2911,7 +2380,6 @@ def build_display_tables(parsed_results, duplicate_records, allowed_program_name
         'final_dataset': pd.DataFrame(final_dataset_rows),
         'build_plan': pd.DataFrame(build_plan_rows),
         'drilldowns': pd.DataFrame(drilldown_rows),
-        'conditional_formatting': pd.DataFrame(conditional_formatting_rows),
         'duplicates': pd.DataFrame(duplicate_rows),
         'resource_analyzer': pd.DataFrame(ra_rows),
         'validation': pd.DataFrame(validation_rows),
@@ -5732,7 +5200,7 @@ def render_validation_checklist(report_row, join_df, final_df, drilldown_df=None
             if notes_key in st.session_state:
                 del st.session_state[notes_key]
 
-            st.rerun(scope="fragment")
+            st.rerun()
 
 
 def render_sources_hold_combined(source_df, lineage_df, report_row):
@@ -5795,281 +5263,35 @@ def render_filters_tab(filter_df):
         show_table_or_info(filter_df[cols] if filter_df is not None and not filter_df.empty else filter_df, "No filter expressions found.")
 
 
-# ---------------------------------------------------------------------------
-# 2) ADD this function anywhere below render_ai_build_plan in your file:
-# ---------------------------------------------------------------------------
+def render_power_bi_build_plan(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df, drilldown_df=None):
+    st.info("The full evidence workbook is available from the Download Full Excel Report button.")
 
-@st.fragment
-def render_build_plan_tab(
-    report_row, source_df, lineage_df, join_df, filter_df, formula_df,
-    mapping_df, final_df, field_df, drilldown_df=None, conditional_formatting_df=None,
-):
-    """Single consolidated Build Plan tab: all 11 migration artifacts in one
-    place. Wrapped in @st.fragment so Generate/Regenerate only reruns this
-    tab's content -- that's what stops the outer report tabs from resetting
-    to 'Start Here'.
+    ai_tab, sql_tab, pq_tab, model_dax_tab, visual_tab, validation_tab = st.tabs([
+        "AI Build Plan",
+        "SQL View",
+        "Power Query",
+        "Data Model & DAX",
+        "Visuals",
+        "Validation",
+    ])
 
-    Exactly one OpenAI call is made per report (cached in session_state,
-    same cache/payload/prompt you already had). Sections that don't need the
-    LLM are rendered from already-parsed data and always visible, even
-    before the button is clicked.
-    """
-    report_key = re.sub(
-        r'[^A-Za-z0-9_]+', '_',
-        str(report_row.get('FEX Name', '')) + '_' + str(report_row.get('File Path', ''))
-    )
-    cache = st.session_state.setdefault('ai_build_plan_cache', {})
-    client = get_openai_client()
+    with ai_tab:
+        render_ai_build_plan(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df)
 
-    col_btn, col_note = st.columns([0.32, 0.68])
-    with col_btn:
-        label = "Generate Build Plan" if report_key not in cache else "Regenerate Build Plan"
-        generate_clicked = st.button(
-            label, key=f"build_plan_btn_{report_key}",
-            type="primary", use_container_width=True,
-        )
-    with col_note:
-        st.caption(
-            "One OpenAI call for this report (cached). Sections marked "
-            "**Deterministic** below need no AI call and are always shown."
-        )
+    with sql_tab:
+        render_sql_view_recommendation_inspector(report_row, source_df, lineage_df, join_df, filter_df, formula_df)
 
-    if generate_clicked:
-        if client is None:
-            st.warning(
-                "OpenAI is not configured (add OPENAI_API_KEY to "
-                ".streamlit/secrets.toml) — sections 1, 2's notes, 4's risk "
-                "notes, 8, 9, and 11 need it. Everything else below still works."
-            )
-        else:
-            payload = build_ai_build_plan_payload(
-                report_row, source_df, lineage_df, join_df, filter_df,
-                formula_df, mapping_df, final_df, field_df,
-                drilldown_df, conditional_formatting_df,
-            )
-            with st.spinner("Calling OpenAI (one request for this report)..."):
-                cache[report_key] = generate_ai_build_plan(client, "gpt-5.4-mini", payload)
+    with pq_tab:
+        render_power_query_inspector(report_row)
 
-    ai_result = cache.get(report_key)
-    ai_error = ai_result.get('error') if ai_result else None
-    if ai_error:
-        st.error(ai_error)
-    ai = ai_result if (ai_result and not ai_error) else {}
+    with model_dax_tab:
+        render_data_model_and_dax_inspector(report_row, source_df, mapping_df, field_df, formula_df)
 
-    st.divider()
+    with visual_tab:
+        render_visuals_inspector(report_row, final_df, field_df)
 
-    # ---------------- 1. Power BI build plan ----------------
-    st.markdown("### 1 · Power BI Build Plan")
-    if ai:
-        st.write(ai.get('executive_summary', '') or "Not returned.")
-        grain = ai.get('expected_grain', '')
-        if grain:
-            st.info(f"**Expected grain:** {grain}")
-        layers = ai.get('recommended_build_layers') or []
-        if layers:
-            st.dataframe(pd.DataFrame(layers), use_container_width=True, hide_index=True)
-        workload = ai.get('estimated_workload_reduction') or {}
-        if workload.get('value'):
-            st.metric("Estimated planning-effort reduction", workload['value'])
-            if workload.get('basis'):
-                st.caption(workload['basis'])
-    else:
-        st.info("Click **Generate Build Plan** for an AI-written summary, grain, and build-layer recommendation.")
-
-    # ---------------- 2. Query build order ----------------
-    st.markdown("### 2 · Query Build Order — *Deterministic*")
-    if lineage_df is not None and not lineage_df.empty:
-        order_cols = [c for c in [
-            'Step #', 'Step Type', 'Input Table(s)', 'Output Table',
-            'What Happens In This Step',
-        ] if c in lineage_df.columns]
-        show_table_or_info(lineage_df.sort_values('Step #')[order_cols], "No staging steps detected.")
-    else:
-        st.info("No staging steps detected.")
-    pq_steps = ai.get('power_query_steps') or []
-    if pq_steps:
-        st.write("**Non-obvious steps beyond the staging chain above (AI):**")
-        for i, step in enumerate(pq_steps, 1):
-            step_text = normalize_llm_text(step) if isinstance(step, (list, dict)) else str(step)
-            st.checkbox(step_text, key=f"bp_pq_{report_key}_{i}")
-
-    # ---------------- 3. HOLD-to-query mapping ----------------
-    st.markdown("### 3 · HOLD-to-Query Mapping — *Deterministic*")
-    if lineage_df is not None and not lineage_df.empty:
-        hold_map = lineage_df[lineage_df['Output Table'].astype(str).str.len() > 0]
-        if not hold_map.empty:
-            cols = [c for c in [
-                'Output Table', 'Output Role', 'Power BI Table Suggestion',
-                'Key Fields / BY / ACROSS',
-            ] if c in hold_map.columns]
-            show_table_or_info(hold_map[cols], "No HOLD tables detected.")
-        else:
-            st.info("No named HOLD tables detected (report likely writes straight to final output).")
-    else:
-        st.info("No staging steps detected.")
-
-    # ---------------- 4. Merge / join map ----------------
-    st.markdown("### 4 · Merge / Join Map — *Deterministic, + AI risk notes*")
-    if join_df is not None and not join_df.empty:
-        cols = [c for c in [
-            'Mapping Type', 'From Table', 'From Key', 'To Table', 'To Key',
-            'WebFOCUS Join Mode', 'Output HOLD',
-        ] if c in join_df.columns]
-        show_table_or_info(join_df[cols], "No joins detected.")
-    else:
-        st.success("No JOIN/MATCH FILE logic detected.")
-    relationships = ai.get('relationships') or []
-    if relationships:
-        st.write("**Risk notes (AI, grounded in the joins above):**")
-        st.dataframe(pd.DataFrame(relationships), use_container_width=True, hide_index=True)
-
-    # ---------------- 5. Power Query / SQL skeleton ----------------
-    st.markdown("### 5 · Power Query / SQL Skeleton — *Deterministic*")
-    st.caption("Generated from parsed structure only — review before running.")
-    sql_draft = generate_sql_view_draft(report_row, source_df, lineage_df, join_df, filter_df, formula_df)
-    st.code(sql_draft, language='sql')
-    st.download_button(
-        "Download .sql", data=sql_draft.encode('utf-8'),
-        file_name=f"{sql_view_name(report_row)}.sql", mime="text/sql",
-        key=f"bp_sql_dl_{report_key}",
-    )
-
-    # ---------------- 6 & 7. Visual blueprint + Slicers ----------------
-    visual_plan = build_deterministic_visual_plan(lineage_df, final_df, filter_df)
-
-    st.markdown("### 6 · Visual Blueprint — *Deterministic*")
-    main_visuals = [v for v in visual_plan if v['visual_type'] in {'Matrix', 'Table', 'Card'}]
-    if not main_visuals:
-        st.info("Not enough detected grouping/measure fields to propose a visual yet.")
-    for v in main_visuals:
-        parts = [f"**{v['visual_type']}**"]
-        for label in ('rows', 'columns', 'values', 'measures'):
-            if v.get(label):
-                parts.append(f"{label.title()}: {', '.join(v[label])}")
-        st.write(' — '.join(parts))
-        st.caption(v.get('purpose', ''))
-
-    st.markdown("### 7 · Slicer Recommendations — *Deterministic*")
-    slicer_visuals = [v for v in visual_plan if v['visual_type'] == 'Slicer']
-    if not slicer_visuals:
-        st.info("No simple `FIELD EQ 'value'` filters detected that map cleanly to a slicer.")
-    for v in slicer_visuals:
-        st.write(f"**Slicer:** {', '.join(v['fields'])} — default `{v['default_filter']}`")
-        st.caption(v.get('purpose', ''))
-
-    # ---------------- 8. Drillthrough mapping ----------------
-    st.markdown("### 8 · Drillthrough Mapping — *Deterministic, + AI notes*")
-    if drilldown_df is not None and not drilldown_df.empty:
-        cols = [c for c in ['raw_drilldown', 'target_report', 'parameter', 'fields'] if c in drilldown_df.columns]
-        show_table_or_info(drilldown_df[cols], "No drillthrough links detected.")
-    else:
-        st.info("No drillthrough/URL links detected.")
-    drill_notes = [n for n in (ai.get('presentation_notes') or []) if n.get('type') == 'drillthrough']
-    if drill_notes:
-        st.write("**AI notes:**")
-        for n in drill_notes:
-            st.write(f"- {n.get('description', '')} → {n.get('powerbi_equivalent', '')}")
-
-    # ---------------- 9. Conditional formatting plan ----------------
-    st.markdown("### 9 · Conditional Formatting Plan — *Deterministic, + AI notes*")
-    if conditional_formatting_df is not None and not conditional_formatting_df.empty:
-        cols = [c for c in ['column', 'condition', 'style'] if c in conditional_formatting_df.columns]
-        show_table_or_info(conditional_formatting_df[cols], "No conditional formatting rules detected.")
-    else:
-        st.info("No conditional formatting rules detected.")
-    cf_notes = [n for n in (ai.get('presentation_notes') or []) if n.get('type') == 'conditional_formatting']
-    if cf_notes:
-        st.write("**AI notes:**")
-        for n in cf_notes:
-            st.write(f"- {n.get('description', '')} → {n.get('powerbi_equivalent', '')}")
-
-    # ---------------- 10. Validation checklist ----------------
-    st.markdown("### 10 · Validation Checklist — *Deterministic*")
-    render_validation_checklist(report_row, join_df, final_df, drilldown_df)
-
-    # ---------------- 11. Manual review warnings ----------------
-    st.markdown("### 11 · Manual Review Warnings")
-    priority_checklist = ai.get('priority_checklist') or []
-    if priority_checklist:
-        for i, item in enumerate(priority_checklist, 1):
-            st.write(f"{i}. {normalize_llm_text(item) if isinstance(item, (list, dict)) else item}")
-    else:
-        st.info("Generate the build plan for an AI-ranked priority list.")
-
-    for item in (ai.get('sequential_logic') or []):
-        st.warning(f"**{item.get('field', '')}** — {item.get('why_risky', '')}")
-        st.write(item.get('power_bi_approach', ''))
-
-    dax_measures = ai.get('dax_measures') or []
-    if dax_measures:
-        with st.expander("DAX measure candidates (from section 1's build layers)"):
-            for m in dax_measures:
-                name = m.get('name', 'Measure')
-                dax = m.get('dax', '').strip()
-                prefix = f"{name} ="
-                if dax.startswith(prefix):
-                    dax = dax[len(prefix):].strip()
-                st.code(f"{name} =\n{dax}", language='DAX')
-                if m.get('risk'):
-                    st.caption(f"⚠️ {m['risk']}")
-
-    for w in ((ai_result or {}).get('_validation_warnings') or []):
-        st.warning(f"⚠️ {w}")
-
-
-# ---------------------------------------------------------------------------
-# 3) CALL-SITE CHANGE
-#    Find this block inside your report_tabs rendering (near the bottom of
-#    the file, inside `if analysis_result:`):
-#
-#        with report_tabs[5]:
-#            render_power_bi_build_plan(report_row, source_df, lineage_df,
-#                join_df, filter_df, formula_df, mapping_df, final_df,
-#                field_df, drilldown_df, conditional_formatting_df)
-#
-#    Replace it with:
-#
-#        with report_tabs[5]:
-#            render_build_plan_tab(report_row, source_df, lineage_df,
-#                join_df, filter_df, formula_df, mapping_df, final_df,
-#                field_df, drilldown_df, conditional_formatting_df)
-#
-#    Also rename the tab label from "Power BI Build Plan" to "Build Plan" in:
-#
-#        report_tabs = st.tabs([
-#            "Start Here",
-#            "Sources & HOLD",
-#            "Joins, Filters & Parameters",
-#            "Calculations / Mappings",
-#            "Output & Drilldowns",
-#            "Build Plan",          # <-- renamed from "Power BI Build Plan"
-#        ])
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# NOTES / anything else worth adding?
-#
-# - Your 11 sections already cover the full pipeline end-to-end (build plan
-#   -> query order -> HOLD mapping -> joins -> PQ/SQL -> visuals -> slicers
-#   -> drillthrough -> conditional formatting -> validation -> risk list).
-#   I didn't add a 12th section — nothing else is missing structurally.
-#
-# - If you later want a single downloadable artifact per report (a Word/PDF
-#   "migration spec" combining all 11 sections instead of only the Excel
-#   workbook), that's an easy follow-on using the same cached `ai_result` +
-#   the deterministic dataframes you already have on hand here — happy to
-#   build that next if useful.
-#
-# - If your Streamlit version is older than 1.33 and @st.fragment isn't
-#   available, the fallback fix is to swap the top-level `st.tabs([...])`
-#   for a `st.radio(..., horizontal=True, key="report_tab_choice")` styled
-#   like tabs via CSS — radio buttons persist their selection through
-#   session_state on rerun, tabs currently don't reliably at this nesting
-#   depth. Say the word if you want that version instead.
-# ---------------------------------------------------------------------------
-
-
+    with validation_tab:
+        render_validation_checklist(report_row, join_df, final_df, drilldown_df)
 
 
 def render_output_drilldowns_combined(report_row, final_df, drilldown_df, lineage_df):
@@ -6230,7 +5452,6 @@ if analysis_result:
                 join_df = filter_report_df(display_tables['joins'], selected_name, selected_path)
                 duplicate_df = filter_report_df(display_tables['duplicates'], selected_name, selected_path)
                 drilldown_df = filter_report_df(display_tables['drilldowns'], selected_name, selected_path)
-                conditional_formatting_df = filter_report_df(display_tables['conditional_formatting'], selected_name, selected_path)
 
                 st.subheader(f"Report Inspector: {selected_name}")
 
@@ -6247,7 +5468,7 @@ if analysis_result:
                     "Joins, Filters & Parameters",
                     "Calculations / Mappings",
                     "Output & Drilldowns",
-                    "Build Plan",
+                    "Power BI Build Plan",
                 ])
 
                 with report_tabs[0]:
@@ -6266,7 +5487,7 @@ if analysis_result:
                     render_output_drilldowns_combined(report_row, final_df, drilldown_df, lineage_df)
 
                 with report_tabs[5]:
-                    render_build_plan_tab(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df, drilldown_df, conditional_formatting_df)    
+                    render_power_bi_build_plan(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df, drilldown_df)
 
         if errors:
             st.warning(f"{len(errors)} file(s) had errors.")
