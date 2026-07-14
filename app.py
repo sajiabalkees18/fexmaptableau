@@ -624,30 +624,107 @@ Rules:
 - Include useful validation checks such as row counts, distinct key counts,
   duplicate keys, unmatched join keys, totals, date boundaries and parameter
   tests, but only reference fields present in the input.
+- Keep processing_flow to at most 8 items.
+- Keep source_and_staging to at most 10 items.
+- Keep build_decisions to at most 10 items.
+- Keep power_query_steps to at most 10 items.
+- Keep dax_measures to at most 5 items.
+- Keep risks_unknowns to at most 8 items.
+- Keep validation_checks to at most 10 items.
+- Keep priority_checklist to at most 8 items.
+- Keep starter SQL concise and preferably under 60 lines.
+- Use valid JSON string escaping for all SQL, DAX, and multiline content.
+- Do not include markdown code fences anywhere in the JSON response.
 - Keep the answer concise and implementation-ready.
 """.strip()
 
 def generate_ai_build_plan(client, model, payload):
-    """Single on-demand API call. Returns a dict matching the schema in
-    AI_BUILD_PLAN_SYSTEM_PROMPT, or a dict with an 'error' key on failure."""
+    """Generate one report-specific AI build plan and safely parse its JSON."""
     user_prompt = json.dumps(payload, ensure_ascii=False)
 
     try:
         response = client.responses.create(
             model=model,
             input=[
-                {"role": "system", "content": AI_BUILD_PLAN_SYSTEM_PROMPT},
-                {"role": "user", "content": user_prompt},
+                {
+                    "role": "system",
+                    "content": AI_BUILD_PLAN_SYSTEM_PROMPT,
+                },
+                {
+                    "role": "user",
+                    "content": user_prompt,
+                },
             ],
             temperature=0.1,
-            max_output_tokens=2600,
+            max_output_tokens=3500,
         )
-        data = parse_llm_json(response.output_text)
-        if not data:
-            return {'error': 'Model did not return parseable JSON.'}
-        return data
-    except Exception as e:
-        return {'error': f'LLM error: {e}'}
+
+        raw_text = (response.output_text or "").strip()
+
+        if not raw_text:
+            return {
+                "error": "OpenAI returned an empty response."
+            }
+
+        # Remove markdown fences if the model returns ```json ... ```.
+        raw_text = re.sub(
+            r"^\s*```(?:json)?\s*",
+            "",
+            raw_text,
+            flags=re.IGNORECASE,
+        )
+        raw_text = re.sub(
+            r"\s*```\s*$",
+            "",
+            raw_text,
+        )
+
+        # First attempt: parse the complete response.
+        try:
+            data = json.loads(raw_text)
+
+            if isinstance(data, dict):
+                return data
+
+            return {
+                "error": "The AI response was valid JSON but was not a JSON object."
+            }
+
+        except json.JSONDecodeError as first_error:
+            pass
+
+        # Second attempt: extract the outermost JSON object.
+        start = raw_text.find("{")
+        end = raw_text.rfind("}")
+
+        if start != -1 and end != -1 and end > start:
+            candidate = raw_text[start:end + 1]
+
+            try:
+                data = json.loads(candidate)
+
+                if isinstance(data, dict):
+                    return data
+
+            except json.JSONDecodeError as second_error:
+                parse_error = second_error
+        else:
+            parse_error = first_error
+
+        preview = raw_text[:700].replace("\n", " ")
+
+        return {
+            "error": (
+                "The model returned invalid or incomplete JSON. "
+                f"Parse detail: {parse_error}. "
+                f"Response preview: {preview}"
+            )
+        }
+
+    except Exception as exc:
+        return {
+            "error": f"LLM error: {exc}"
+        }
     
 def render_plan_table(records, preferred_columns=None):
     if not records:
@@ -694,7 +771,7 @@ def render_ai_build_plan(report_row, source_df, lineage_df, join_df, filter_df, 
         return
 
     report_key = re.sub(r'[^A-Za-z0-9_]+', '_', str(report_row.get('FEX Name', '')) + '_' + str(report_row.get('File Path', '')))
-    cache = st.session_state.setdefault('ai_build_plan_cache_v2', {})
+    cache = st.session_state.setdefault('ai_build_plan_cache_v3', {})
 
     col_gen, col_regen = st.columns([0.5, 0.5])
     with col_gen:
