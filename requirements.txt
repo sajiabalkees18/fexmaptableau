@@ -1,5 +1,5 @@
 streamlit==1.58.0
-pandas==3.0.3
+pandas==2.2.3
 openpyxl==3.1.5
 xlrd==2.0.2
 openai>=1.100.0
