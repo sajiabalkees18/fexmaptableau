@@ -5467,10 +5467,52 @@ if analysis_result:
         if overview_df.empty:
             st.info("No report rows were available to inspect.")
         else:
+            total_reports = len(overview_df)
+            search_term = ""
+            sort_choice = "Name (A-Z)"
+
+            if total_reports >= 20:
+                search_col, sort_col = st.columns([0.6, 0.4])
+                with search_col:
+                    search_term = st.text_input(
+                        "Search reports by name",
+                        placeholder="Type part of a report name...",
+                        key="report_search_term",
+                    )
+                with sort_col:
+                    sort_choice = st.selectbox(
+                        "Sort by",
+                        [
+                            "Name (A-Z)",
+                            "Name (Z-A)",
+                            "Complexity (High to Low)",
+                            "Duplicate Type",
+                            "Join/Match Count (High to Low)",
+                            "Formula Count (High to Low)",
+                        ],
+                        key="report_sort_choice",
+                    )
+
+            filtered_df = overview_df
+            if search_term.strip():
+                filtered_df = filtered_df[
+                    filtered_df['FEX Name'].astype(str).str.contains(search_term.strip(), case=False, na=False)
+                ]
+
+            if filtered_df.empty:
+                st.warning(f"No reports matched '{search_term}'. Showing all {total_reports} reports instead.")
+                filtered_df = overview_df
+
+            filtered_df = sort_overview_df(filtered_df, sort_choice)
+
             report_options = [
                 f"{row['FEX Name']} | {row['File Path']} | {row['Duplicate Type']}"
-                for _, row in overview_df.sort_values(['FEX Name', 'File Path']).iterrows()
+                for _, row in filtered_df.iterrows()
             ]
+
+            if total_reports >= 20:
+                st.caption(f"Showing {len(report_options)} of {total_reports} reports")
+
             selected_option = st.selectbox(
                 "Choose a report to inspect",
                 report_options,
@@ -5478,7 +5520,11 @@ if analysis_result:
                 label_visibility="collapsed",
             )
             selected_name, selected_path, _ = [part.strip() for part in selected_option.split('|', 2)]
-            
+
+            selected_overview = overview_df[
+                (overview_df['FEX Name'] == selected_name)
+                & (overview_df['File Path'] == selected_path)
+            ]
 
             if not selected_overview.empty:
                 report_row = selected_overview.iloc[0]
