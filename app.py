@@ -754,205 +754,205 @@ def render_ai_build_plan(report_row, source_df, lineage_df, join_df, filter_df, 
 
     st.markdown("#### Build Decision Table")
 
-if not render_plan_table(
-    result.get('build_decisions') or [],
-    [
-        'step',
-        'webfocus_logic',
-        'recommended_layer',
-        'implementation',
-        'objects',
-        'confidence',
-        'validation',
-    ],
-):
-    st.info("No build decisions returned.")
+    if not render_plan_table(
+        result.get('build_decisions') or [],
+        [
+            'step',
+            'webfocus_logic',
+            'recommended_layer',
+            'implementation',
+            'objects',
+            'confidence',
+            'validation',
+        ],
+    ):
+        st.info("No build decisions returned.")
 
 
-st.markdown("#### Starter SQL")
+    st.markdown("#### Starter SQL")
 
-starter_sql = result.get('starter_sql') or {}
+    starter_sql = result.get('starter_sql') or {}
 
-st.caption(
-    "Status: "
-    + str(starter_sql.get('status', 'Not enough evidence'))
-)
-
-if starter_sql.get('code'):
-    st.code(
-        starter_sql['code'],
-        language='sql',
+    st.caption(
+        "Status: "
+        + str(starter_sql.get('status', 'Not enough evidence'))
     )
-else:
-    st.info("There was not enough evidence to create starter SQL.")
 
-assumptions = starter_sql.get('assumptions') or []
-
-if assumptions:
-    with st.expander("SQL assumptions and missing information"):
-        for assumption in assumptions:
-            st.write(f"- {assumption}")
-
-
-st.markdown("#### Power Query Steps")
-
-power_query_steps = result.get('power_query_steps') or []
-
-if not power_query_steps:
-    st.info("No supported Power Query steps returned.")
-
-for index, item in enumerate(power_query_steps, start=1):
-    if isinstance(item, dict):
-        action = str(item.get('action', '') or '')
-        why = str(item.get('why', '') or '')
-        confidence = str(item.get('confidence', '') or '')
+    if starter_sql.get('code'):
+        st.code(
+            starter_sql['code'],
+            language='sql',
+        )
     else:
-        action = str(item)
-        why = ''
-        confidence = ''
+        st.info("There was not enough evidence to create starter SQL.")
 
-    label = action or f"Power Query step {index}"
+    assumptions = starter_sql.get('assumptions') or []
 
-    if confidence:
-        label += f" [{confidence}]"
-
-    st.checkbox(
-        label,
-        key=f"ai_pq_improved_{report_key}_{index}",
-    )
-
-    if why:
-        st.caption(why)
+    if assumptions:
+        with st.expander("SQL assumptions and missing information"):
+            for assumption in assumptions:
+                st.write(f"- {assumption}")
 
 
-st.markdown("#### Model Design")
+    st.markdown("#### Power Query Steps")
 
-model_design = result.get('model_design') or {}
+    power_query_steps = result.get('power_query_steps') or []
 
-if model_design.get('recommended_grain'):
-    st.write(
-        "**Recommended grain:** "
-        + str(model_design['recommended_grain'])
-    )
+    if not power_query_steps:
+        st.info("No supported Power Query steps returned.")
 
-if model_design.get('fact_table'):
-    st.write(
-        "**Fact table:** "
-        + str(model_design['fact_table'])
-    )
-
-dimensions = model_design.get('dimensions') or []
-
-if dimensions:
-    st.write(
-        "**Dimensions:** "
-        + ', '.join(str(item) for item in dimensions)
-    )
-
-if not render_plan_table(
-    model_design.get('relationships') or [],
-    [
-        'from',
-        'to',
-        'cardinality',
-        'cross_filter',
-        'implementation',
-        'note',
-    ],
-):
-    st.info("No model relationships could be recommended confidently.")
-
-for risk in model_design.get('grain_risks') or []:
-    st.warning(str(risk))
-
-
-st.markdown("#### DAX Measures")
-
-dax_measures = result.get('dax_measures') or []
-
-if not dax_measures:
-    st.info(
-        "No safe DAX measures were generated. "
-        "This is appropriate when dataset grain is uncertain."
-    )
-
-for measure in dax_measures:
-    if not isinstance(measure, dict):
-        continue
-
-    name = str(measure.get('name', 'Measure'))
-    dax = str(measure.get('dax', '') or '')
-    confidence = str(measure.get('confidence', '') or '')
-    risk = str(measure.get('risk', '') or '')
-    validation = str(measure.get('validation', '') or '')
-
-    st.markdown(f"**{name}**")
-
-    if confidence:
-        st.caption(f"Confidence: {confidence}")
-
-    if dax:
-        st.code(dax, language='DAX')
-
-    if risk:
-        st.warning(risk)
-
-    if validation:
-        st.caption(f"Validation: {validation}")
-
-
-st.markdown("#### Risks and Unknowns")
-
-if not render_plan_table(
-    result.get('risks_unknowns') or [],
-    [
-        'severity',
-        'type',
-        'detail',
-        'action',
-    ],
-):
-    st.info("No additional risks or unknowns returned.")
-
-
-st.markdown("#### Validation Pack")
-
-validation_checks = result.get('validation_checks') or []
-
-if validation_checks:
-    for index, check in enumerate(validation_checks, start=1):
-        if isinstance(check, dict):
-            category = str(check.get('category', '') or '')
-            text = str(check.get('check', '') or '')
-            expected = str(check.get('expected', '') or '')
-
-            label = f"{category}: {text}" if category else text
-
-            st.checkbox(
-                label,
-                key=f"ai_validation_{report_key}_{index}",
-            )
-
-            if expected:
-                st.caption(f"Expected: {expected}")
+    for index, item in enumerate(power_query_steps, start=1):
+        if isinstance(item, dict):
+            action = str(item.get('action', '') or '')
+            why = str(item.get('why', '') or '')
+            confidence = str(item.get('confidence', '') or '')
         else:
-            st.checkbox(
-                str(check),
-                key=f"ai_validation_{report_key}_{index}",
-            )
-else:
-    st.info("No validation checks returned.")
+            action = str(item)
+            why = ''
+            confidence = ''
+
+        label = action or f"Power Query step {index}"
+
+        if confidence:
+            label += f" [{confidence}]"
+
+        st.checkbox(
+            label,
+            key=f"ai_pq_improved_{report_key}_{index}",
+        )
+
+        if why:
+            st.caption(why)
 
 
-st.markdown("#### Priority Checklist")
+    st.markdown("#### Model Design")
 
-priority_checklist = result.get('priority_checklist') or []
+    model_design = result.get('model_design') or {}
 
-if not priority_checklist:
-    st.info("No priority checklist returned.")
+    if model_design.get('recommended_grain'):
+        st.write(
+            "**Recommended grain:** "
+            + str(model_design['recommended_grain'])
+        )
 
-for index, item in enumerate(priority_checklist, start=1):
-    st.write(f"{index}. {item}")
+    if model_design.get('fact_table'):
+        st.write(
+            "**Fact table:** "
+            + str(model_design['fact_table'])
+        )
+
+    dimensions = model_design.get('dimensions') or []
+
+    if dimensions:
+        st.write(
+            "**Dimensions:** "
+            + ', '.join(str(item) for item in dimensions)
+        )
+
+    if not render_plan_table(
+        model_design.get('relationships') or [],
+        [
+            'from',
+            'to',
+            'cardinality',
+            'cross_filter',
+            'implementation',
+            'note',
+        ],
+    ):
+        st.info("No model relationships could be recommended confidently.")
+
+    for risk in model_design.get('grain_risks') or []:
+        st.warning(str(risk))
+
+
+    st.markdown("#### DAX Measures")
+
+    dax_measures = result.get('dax_measures') or []
+
+    if not dax_measures:
+        st.info(
+            "No safe DAX measures were generated. "
+            "This is appropriate when dataset grain is uncertain."
+        )
+
+    for measure in dax_measures:
+        if not isinstance(measure, dict):
+            continue
+
+        name = str(measure.get('name', 'Measure'))
+        dax = str(measure.get('dax', '') or '')
+        confidence = str(measure.get('confidence', '') or '')
+        risk = str(measure.get('risk', '') or '')
+        validation = str(measure.get('validation', '') or '')
+
+        st.markdown(f"**{name}**")
+
+        if confidence:
+            st.caption(f"Confidence: {confidence}")
+
+        if dax:
+            st.code(dax, language='DAX')
+
+        if risk:
+            st.warning(risk)
+
+        if validation:
+            st.caption(f"Validation: {validation}")
+
+
+    st.markdown("#### Risks and Unknowns")
+
+    if not render_plan_table(
+        result.get('risks_unknowns') or [],
+        [
+            'severity',
+            'type',
+            'detail',
+            'action',
+        ],
+    ):
+        st.info("No additional risks or unknowns returned.")
+
+
+    st.markdown("#### Validation Pack")
+
+    validation_checks = result.get('validation_checks') or []
+
+    if validation_checks:
+        for index, check in enumerate(validation_checks, start=1):
+            if isinstance(check, dict):
+                category = str(check.get('category', '') or '')
+                text = str(check.get('check', '') or '')
+                expected = str(check.get('expected', '') or '')
+
+                label = f"{category}: {text}" if category else text
+
+                st.checkbox(
+                    label,
+                    key=f"ai_validation_{report_key}_{index}",
+                )
+
+                if expected:
+                    st.caption(f"Expected: {expected}")
+            else:
+                st.checkbox(
+                    str(check),
+                    key=f"ai_validation_{report_key}_{index}",
+                )
+    else:
+        st.info("No validation checks returned.")
+
+
+    st.markdown("#### Priority Checklist")
+
+    priority_checklist = result.get('priority_checklist') or []
+
+    if not priority_checklist:
+        st.info("No priority checklist returned.")
+
+    for index, item in enumerate(priority_checklist, start=1):
+        st.write(f"{index}. {item}")
 
 
 def normalize_program_name(value):
