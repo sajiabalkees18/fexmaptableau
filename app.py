@@ -379,46 +379,140 @@ def build_ai_build_plan_payload(report_row, source_df, lineage_df, join_df, filt
             if not output_table:
                 continue
             hold_steps.append({
-                'table': output_table,
-                'does': str(row.get('What Happens In This Step', ''))[:80],
-                'keys': str(row.get('Key Fields / BY / ACROSS', ''))[:60],
+                'step_number': int(row.get('Step #', 0) or 0),
+                'step_type': str(row.get('Step Type', '') or '').strip(),
+                'input_tables': str(row.get('Input Table(s)', '') or '').strip(),
+                'output_table': output_table,
+                'output_role': str(row.get('Output Role', '') or '').strip(),
+                'operation': str(
+                    row.get('What Happens In This Step', '') or ''
+                ).strip(),
+                'grouping_keys': str(
+                    row.get('Key Fields / BY / ACROSS', '') or ''
+                ).strip(),
+                'formulas_created': str(
+                    row.get('Formulas Created', '') or ''
+                ).strip()[:1000],
+                'filters_applied': str(
+                    row.get('Filters Applied', '') or ''
+                ).strip()[:1000],
             })
-    hold_steps = hold_steps[:30]
+    hold_steps = hold_steps[:40]
 
     joins = []
     high_risk_joins = []
+
     if join_df is not None and not join_df.empty:
         for _, row in join_df.iterrows():
-            mapping_type = str(row.get('Mapping Type', ''))
+            mapping_type = str(
+                row.get('Mapping Type', '') or ''
+            ).strip()
+
             entry = {
                 'type': mapping_type,
-                'left': f"{row.get('From Table', '')}[{row.get('From Key', '')}]",
-                'right': f"{row.get('To Table', '')}[{row.get('To Key', '')}]",
+                'from_table': str(
+                    row.get('From Table', '') or ''
+                ).strip(),
+                'from_key': str(
+                    row.get('From Key', '') or ''
+                ).strip(),
+                'to_table': str(
+                    row.get('To Table', '') or ''
+                ).strip(),
+                'to_key': str(
+                    row.get('To Key', '') or ''
+                ).strip(),
+                'webfocus_join_mode': str(
+                    row.get('WebFOCUS Join Mode', '') or ''
+                ).strip(),
+                'output_hold': str(
+                    row.get('Output HOLD', '') or ''
+                ).strip(),
+                'raw_statement': str(
+                    row.get('Raw WebFOCUS Statement', '') or ''
+                ).strip()[:1200],
             }
+
             joins.append(entry)
-            join_mode = str(row.get('WebFOCUS Join Mode', '')).upper()
-            if mapping_type == 'MATCH FILE' or join_mode == 'JOIN TO ALL':
-                high_risk_joins.append({**entry, 'raw': str(row.get('Raw WebFOCUS Statement', ''))[:200]})
+
+            join_mode = entry['webfocus_join_mode'].upper()
+            raw_upper = entry['raw_statement'].upper()
+
+            if (
+                mapping_type.upper() == 'MATCH FILE'
+                or join_mode == 'JOIN TO ALL'
+                or 'OLD-OR-NEW' in raw_upper
+                or re.search(r'\bOLD\b', raw_upper)
+                or re.search(r'\bNEW\b', raw_upper)
+                or 'AFTER MATCH' in raw_upper
+                or re.search(r'\bMORE\b', raw_upper)
+            ):
+                high_risk_joins.append(entry)
 
     filter_summary = []
     flagged_filters = []
+
     if filter_df is not None and not filter_df.empty:
         seen = set()
         for _, row in filter_df.iterrows():
             expr = str(row.get('Expression', ''))
-            key = expr[:40]
+            key = expr.strip()
             if key in seen:
                 continue
             seen.add(key)
-            entry = {'type': str(row.get('Filter Type', '')), 'expr': expr[:80]}
+            entry = {
+                'type': str(row.get('Filter Type', '') or '').strip(),
+                'expression': expr[:1200],
+                'parameter': str(row.get('Parameter', '') or '').strip(),
+                'fields_used': str(row.get('Fields Used', '') or '').strip(),
+            }
             filter_summary.append(entry)
             # Flag large inclusion/exclusion lists (many AND/OR values) as
             # candidates for a parameter table rather than a hardcoded filter.
             if expr.count("' AND '") >= 4 or expr.count("' OR '") >= 4:
                 flagged_filters.append({'expr': expr[:300], 'value_count': expr.count("'") // 2})
-        filter_summary = filter_summary[:20]
+        filter_summary = filter_summary[:40]
 
     formula_type_counts = {}
+    formula_details = []
+
+    if formula_df is not None and not formula_df.empty:
+        seen_formulas = set()
+
+        for _, row in formula_df.iterrows():
+            field_name = str(row.get('Field Name', '') or '').strip()
+            raw_formula = str(
+                row.get('Raw WebFOCUS Formula', '') or ''
+            ).strip()
+
+            key = (field_name, raw_formula)
+
+            if not field_name or not raw_formula or key in seen_formulas:
+                continue
+
+            seen_formulas.add(key)
+
+            formula_details.append({
+                'field': field_name,
+                'source': str(
+                    row.get('Formula Source', '') or ''
+                ).strip(),
+                'formula_type': str(
+                    row.get('Formula Type', '') or ''
+                ).strip(),
+                'raw_formula': raw_formula[:1200],
+                'raw_columns': str(
+                    row.get('Raw Columns Used', '') or ''
+                ).strip(),
+                'parameters': str(
+                    row.get('Parameters', '') or ''
+                ).strip(),
+            })
+
+            if len(formula_details) >= 50:
+                break
+
+
     if formula_df is not None and not formula_df.empty and 'Formula Type' in formula_df.columns:
         for ftype in formula_df['Formula Type'].dropna().astype(str):
             for part in ftype.split(' + '):
@@ -468,6 +562,53 @@ def build_ai_build_plan_payload(report_row, source_df, lineage_df, join_df, filt
 
             if len(field_inventory) >= 60:
                 break
+
+        final_report_spec = {
+        'output_table': final_output,
+        'dataset_shape': final_shape,
+        'output_format': str(
+            report_row.get('Output Format', '') or ''
+        ).strip(),
+        'shown_fields': [],
+        'final_filters': [],
+    }
+
+    # Fields actually displayed in the final WebFOCUS report
+    if field_df is not None and not field_df.empty:
+        shown_column = 'Is Field Shown In Report'
+
+        if (
+            shown_column in field_df.columns
+            and 'Fields Used' in field_df.columns
+        ):
+            shown_rows = field_df[
+                field_df[shown_column]
+                .fillna('')
+                .astype(str)
+                .str.strip()
+                .str.upper()
+                .isin(['YES', 'Y', 'TRUE', '1'])
+            ]
+
+            final_report_spec['shown_fields'] = (
+                shown_rows['Fields Used']
+                .dropna()
+                .astype(str)
+                .drop_duplicates()
+                .tolist()[:40]
+            )
+
+    # Filters detected in the report
+    if filter_df is not None and not filter_df.empty:
+        if 'Expression' in filter_df.columns:
+            final_report_spec['final_filters'] = (
+                filter_df['Expression']
+                .dropna()
+                .astype(str)
+                .drop_duplicates()
+                .tolist()[-20:]
+            )
+
     return {
         'report_name': str(report_row.get('FEX Name', '')),
         'final_output_table': final_output or str(report_row.get('Recommended Final Dataset', '')),
@@ -480,9 +621,11 @@ def build_ai_build_plan_payload(report_row, source_df, lineage_df, join_df, filt
         'filters_sample': filter_summary,
         'flagged_large_filters': flagged_filters,
         'formula_type_counts': formula_type_counts,
+        'formula_details': formula_details,
         'mapping_tables': mapping_tables,
         'numeric_measure_candidates': _numeric_measure_candidates(field_df),
         'field_inventory': field_inventory,
+        'final_report_spec': final_report_spec,
         
     }
 
