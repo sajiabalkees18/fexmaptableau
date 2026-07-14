@@ -495,6 +495,26 @@ def generate_ai_build_plan(client, model, payload):
         return data
     except Exception as e:
         return {'error': f'LLM error: {e}'}
+    
+def sort_overview_df(df, sort_by):
+    if df is None or df.empty:
+        return df
+
+    if sort_by == "Name (Z-A)":
+        return df.sort_values(['FEX Name', 'File Path'], ascending=[False, True])
+    if sort_by == "Complexity (High to Low)":
+        order = {'High': 0, 'Medium': 1, 'Low': 2}
+        tmp = df.copy()
+        tmp['_complexity_rank'] = tmp['Complexity'].map(order).fillna(3)
+        return tmp.sort_values(['_complexity_rank', 'FEX Name'])
+    if sort_by == "Duplicate Type":
+        return df.sort_values(['Duplicate Type', 'FEX Name'])
+    if sort_by == "Join/Match Count (High to Low)":
+        return df.sort_values(['Join / Match Count', 'FEX Name'], ascending=[False, True])
+    if sort_by == "Formula Count (High to Low)":
+        return df.sort_values(['Formula Count', 'FEX Name'], ascending=[False, True])
+
+    return df.sort_values(['FEX Name', 'File Path'])    
 
 
 def render_ai_build_plan(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df):
@@ -2721,6 +2741,19 @@ def write_join_match_sheet(ws, parsed_results):
 def read_uploaded_fex(uploaded_file):
     return uploaded_file.read().decode('utf-8', errors='replace')
 
+def count_fex_in_zip(uploaded_zip):
+    uploaded_zip.seek(0)
+    try:
+        with zipfile.ZipFile(uploaded_zip, 'r') as zf:
+            count = sum(
+                1 for name in zf.namelist()
+                if name.lower().endswith('.fex') and not name.endswith('/')
+            )
+    except Exception:
+        count = None
+    finally:
+        uploaded_zip.seek(0)
+    return count
 
 def collect_fex_from_zip(uploaded_zip):
     files = []
@@ -3762,14 +3795,26 @@ with upload_col:
             uploaded_fex_files = []
 
             if uploaded_zip:
+                fex_count = count_fex_in_zip(uploaded_zip)
+
+                if fex_count is None:
+                    count_text = "Could not read ZIP contents · "
+                elif fex_count == 0:
+                    count_text = "0 .fex files detected · "
+                else:
+                    count_text = f"{fex_count} .fex file(s) detected · "
+
                 st.markdown(
                     f"""
                     <div class="file-count-box">
-                        ZIP uploaded · {uploaded_zip.size / 1024:.1f} KB
+                        {count_text}ZIP uploaded · {uploaded_zip.size / 1024:.1f} KB
                     </div>
                     """,
                     unsafe_allow_html=True,
                 )
+
+                if fex_count == 0:
+                    st.warning("This ZIP doesn't appear to contain any .fex files.")
 
 
 with side_col:
@@ -5433,11 +5478,7 @@ if analysis_result:
                 label_visibility="collapsed",
             )
             selected_name, selected_path, _ = [part.strip() for part in selected_option.split('|', 2)]
-
-            selected_overview = overview_df[
-                (overview_df['FEX Name'] == selected_name)
-                & (overview_df['File Path'] == selected_path)
-            ]
+            
 
             if not selected_overview.empty:
                 report_row = selected_overview.iloc[0]
