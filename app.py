@@ -845,7 +845,7 @@ def _render_workflow_section(result, payload):
     decision_table = result.get('decision_table') or []
     st.markdown("**Build Decision Table**")
     if decision_table:
-        st.dataframe(pd.DataFrame(decision_table), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame(decision_table), width="stretch", hide_index=True)
     else:
         st.info("No decision table rows returned.")
 
@@ -939,7 +939,7 @@ def _render_model_section(result, payload):
     relationships = result.get('relationships') or []
     st.markdown("**Relationships**")
     if relationships:
-        st.dataframe(pd.DataFrame(relationships), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame(relationships), width="stretch", hide_index=True)
         for rel in relationships:
             if rel.get('from_side') == 'unconfirmed' or rel.get('to_side') == 'unconfirmed':
                 st.warning(f"{rel.get('from','')} -> {rel.get('to','')}: {rel.get('note','')}")
@@ -1036,9 +1036,9 @@ def render_ai_build_plan(report_row, source_df, lineage_df, join_df, filter_df, 
         clicked[key] = btn_cols[idx].button(
             ("Regenerate " if already else "Generate ") + label,
             key=f"ai_btn_{key}_{report_key}",
-            use_container_width=True,
+            width="stretch",
         )
-    generate_all = btn_cols[-1].button("Generate All", key=f"ai_btn_all_{report_key}", type="primary", use_container_width=True)
+    generate_all = btn_cols[-1].button("Generate All", key=f"ai_btn_all_{report_key}", type="primary", width="stretch")
 
     def run_workflow():
         with st.spinner("Analyzing processing flow..."):
@@ -1088,22 +1088,44 @@ def render_ai_build_plan(report_row, source_df, lineage_df, join_df, filter_df, 
                 if result is not None:
                     section_cache[cache_key] = result
 
-    tabs = st.tabs(["Workflow", "SQL View", "Power Query", "Model & DAX", "Validation Pack"])
-    renderers = [
-        (_render_workflow_section, 'workflow', ''),
-        (_render_sql_section, 'sql', dialect),
-        (_render_power_query_section, 'power_query', ''),
-        (_render_model_section, 'model', ''),
-        (_render_validation_section, 'validation', ''),
-    ]
-    for tab, (renderer, key, extra) in zip(tabs, renderers):
-        with tab:
-            cache_key = _section_cache_key(report_key, key, model, payload, extra)
-            result = section_cache.get(cache_key)
-            if result is None:
-                st.info("Not generated yet. Click the button above (or Generate All).")
-            else:
-                renderer(result, payload)
+    selected_ai_section = st.radio(
+        "AI build-plan section",
+        [
+            "Workflow",
+            "SQL View",
+            "Power Query",
+            "Model & DAX",
+            "Validation Pack",
+        ],
+        horizontal=True,
+        key=f"ai_section_{report_key}",
+    )
+
+    section_config = {
+        "Workflow": (_render_workflow_section, "workflow", ""),
+        "SQL View": (_render_sql_section, "sql", dialect),
+        "Power Query": (_render_power_query_section, "power_query", ""),
+        "Model & DAX": (_render_model_section, "model", ""),
+        "Validation Pack": (_render_validation_section, "validation", ""),
+    }
+
+    renderer, section_key, extra = section_config[selected_ai_section]
+    cache_key = _section_cache_key(
+        report_key,
+        section_key,
+        model,
+        payload,
+        extra,
+    )
+    result = section_cache.get(cache_key)
+
+    if result is None:
+        st.info(
+            "This section has not been generated yet. "
+            "Click its Generate button above, or click Generate All."
+        )
+    else:
+        renderer(result, payload)
 
 
 def normalize_program_name(value):
@@ -4409,7 +4431,7 @@ with st.expander("Translate one WebFOCUS expression or query", expanded=False):
             st.write("**Confidence**")
             st.write(result.get("confidence", "") or "Not returned")
 
-submit = st.button("Analyze Files", type="primary", use_container_width=True)
+submit = st.button("Analyze Files", type="primary", width="stretch")
 
 
 @st.fragment
@@ -4420,7 +4442,7 @@ def show_download_button(output_stream, file_name, key):
         file_name=file_name,
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         key=key,
-        use_container_width=True,
+        width="stretch",
     )
 
 def show_table_or_info(df, message, large=False, height="content"):
@@ -4436,7 +4458,7 @@ def show_table_or_info(df, message, large=False, height="content"):
     if large or len(df) > 150:
         st.dataframe(
             df,
-            use_container_width=True,
+            width="stretch",
             hide_index=True,
             height=height,
         )
@@ -5163,7 +5185,7 @@ def render_sql_view_recommendation_inspector(report_row, source_df, lineage_df, 
                 len(formula_df) if formula_df is not None else 0,
             ],
         })
-        st.dataframe(trace_df, use_container_width=True, hide_index=True)
+        st.dataframe(trace_df, width="stretch", hide_index=True)
 
 
 def render_power_bi_approach_inspector(report_row, build_plan_df):
@@ -5276,7 +5298,7 @@ def render_data_model_inspector(report_row, source_df, mapping_df):
             {'Table': 'Date', 'Role': 'Optional date dimension if date filtering is needed'},
             {'Table': 'Product / Customer lookup', 'Role': 'Optional slicer/lookup tables if users need reusable dimensions'},
         ]
-        st.dataframe(pd.DataFrame(optional_rows), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame(optional_rows), width="stretch", hide_index=True)
         return
 
     st.write("Recommended data model: Fact/report table plus lookup tables where useful.")
@@ -5289,7 +5311,7 @@ def render_data_model_inspector(report_row, source_df, mapping_df):
             rows.append({'Table': table_name, 'Role': 'Lookup/mapping table'})
     if source_df is not None and not source_df.empty and len(source_df) > 2:
         rows.append({'Table': 'Date', 'Role': 'Optional date dimension if date slicing is needed'})
-    st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+    st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
 
 
 def infer_dax_measure_name(field_name):
@@ -5478,7 +5500,7 @@ def render_mapping_cards(mapping_df):
                 'Derived Field',
                 'Suggested Power BI Action',
             ]
-            st.dataframe(group[[col for col in cols if col in group.columns]].head(25), use_container_width=True, hide_index=True)
+            st.dataframe(group[[col for col in cols if col in group.columns]].head(25), width="stretch", hide_index=True)
             csv_data = group.to_csv(index=False).encode('utf-8')
             st.download_button(
                 "Download mapping CSV",
@@ -5716,7 +5738,7 @@ def render_validation_checklist(report_row, join_df, final_df, drilldown_df=None
 
     reset_col_1, reset_col_2 = st.columns([0.78, 0.22])
     with reset_col_2:
-        if st.button("Reset checklist", key=f"reset_validation_{report_key}", use_container_width=True):
+        if st.button("Reset checklist", key=f"reset_validation_{report_key}", width="stretch"):
             for key in checkbox_keys:
                 if key in st.session_state:
                     del st.session_state[key]
@@ -5791,32 +5813,63 @@ def render_filters_tab(filter_df):
 def render_power_bi_build_plan(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df, drilldown_df=None):
     st.info("The full evidence workbook is available from the Download Full Excel Report button.")
 
-    ai_tab, sql_tab, pq_tab, model_dax_tab, visual_tab, validation_tab = st.tabs([
-        "AI Build Plan",
-        "SQL View",
-        "Power Query",
-        "Data Model & DAX",
-        "Visuals",
-        "Validation",
-    ])
+    report_name = str(report_row.get("FEX Name", "report"))
+    safe_report_name = re.sub(r"[^A-Za-z0-9_]+", "_", report_name)
 
-    with ai_tab:
-        render_ai_build_plan(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df)
+    selected_build_section = st.radio(
+        "Power BI build-plan area",
+        [
+            "AI Build Plan",
+            "SQL View",
+            "Power Query",
+            "Data Model & DAX",
+            "Visuals",
+            "Validation",
+        ],
+        horizontal=True,
+        key=f"power_bi_build_area_{safe_report_name}",
+    )
 
-    with sql_tab:
-        render_sql_view_recommendation_inspector(report_row, source_df, lineage_df, join_df, filter_df, formula_df)
-
-    with pq_tab:
+    if selected_build_section == "AI Build Plan":
+        render_ai_build_plan(
+            report_row,
+            source_df,
+            lineage_df,
+            join_df,
+            filter_df,
+            formula_df,
+            mapping_df,
+            final_df,
+            field_df,
+        )
+    elif selected_build_section == "SQL View":
+        render_sql_view_recommendation_inspector(
+            report_row,
+            source_df,
+            lineage_df,
+            join_df,
+            filter_df,
+            formula_df,
+        )
+    elif selected_build_section == "Power Query":
         render_power_query_inspector(report_row)
-
-    with model_dax_tab:
-        render_data_model_and_dax_inspector(report_row, source_df, mapping_df, field_df, formula_df)
-
-    with visual_tab:
+    elif selected_build_section == "Data Model & DAX":
+        render_data_model_and_dax_inspector(
+            report_row,
+            source_df,
+            mapping_df,
+            field_df,
+            formula_df,
+        )
+    elif selected_build_section == "Visuals":
         render_visuals_inspector(report_row, final_df, field_df)
-
-    with validation_tab:
-        render_validation_checklist(report_row, join_df, final_df, drilldown_df)
+    else:
+        render_validation_checklist(
+            report_row,
+            join_df,
+            final_df,
+            drilldown_df,
+        )
 
 
 def render_output_drilldowns_combined(report_row, final_df, drilldown_df, lineage_df):
@@ -5987,32 +6040,71 @@ if analysis_result:
                 r4.metric("JOIN/MATCH", int(report_row['Join / Match Count']))
                 r5.metric("Drilldowns", int(report_row.get('Drilldown Count', 0)))
 
-                report_tabs = st.tabs([
-                    "Start Here",
-                    "Sources & HOLD",
-                    "Joins, Filters & Parameters",
-                    "Calculations / Mappings",
-                    "Output & Drilldowns",
-                    "Power BI Build Plan",
-                ])
+                safe_selected_report = re.sub(
+                    r"[^A-Za-z0-9_]+",
+                    "_",
+                    f"{selected_name}_{selected_path}",
+                )
 
-                with report_tabs[0]:
-                    render_start_here(report_row, source_df, lineage_df, join_df, final_df)
+                selected_report_section = st.radio(
+                    "Report section",
+                    [
+                        "Start Here",
+                        "Sources & HOLD",
+                        "Joins, Filters & Parameters",
+                        "Calculations / Mappings",
+                        "Output & Drilldowns",
+                        "Power BI Build Plan",
+                    ],
+                    horizontal=True,
+                    key=f"report_section_{safe_selected_report}",
+                )
 
-                with report_tabs[1]:
-                    render_sources_hold_combined(source_df, lineage_df, report_row)
-
-                with report_tabs[2]:
-                    render_joins_filters_combined(join_df, filter_df, report_row)
-
-                with report_tabs[3]:
-                    render_calculations_mappings_inspector(formula_df, mapping_df)
-
-                with report_tabs[4]:
-                    render_output_drilldowns_combined(report_row, final_df, drilldown_df, lineage_df)
-
-                with report_tabs[5]:
-                    render_power_bi_build_plan(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df, drilldown_df)
+                if selected_report_section == "Start Here":
+                    render_start_here(
+                        report_row,
+                        source_df,
+                        lineage_df,
+                        join_df,
+                        final_df,
+                    )
+                elif selected_report_section == "Sources & HOLD":
+                    render_sources_hold_combined(
+                        source_df,
+                        lineage_df,
+                        report_row,
+                    )
+                elif selected_report_section == "Joins, Filters & Parameters":
+                    render_joins_filters_combined(
+                        join_df,
+                        filter_df,
+                        report_row,
+                    )
+                elif selected_report_section == "Calculations / Mappings":
+                    render_calculations_mappings_inspector(
+                        formula_df,
+                        mapping_df,
+                    )
+                elif selected_report_section == "Output & Drilldowns":
+                    render_output_drilldowns_combined(
+                        report_row,
+                        final_df,
+                        drilldown_df,
+                        lineage_df,
+                    )
+                else:
+                    render_power_bi_build_plan(
+                        report_row,
+                        source_df,
+                        lineage_df,
+                        join_df,
+                        filter_df,
+                        formula_df,
+                        mapping_df,
+                        final_df,
+                        field_df,
+                        drilldown_df,
+                    )
 
         if errors:
             st.warning(f"{len(errors)} file(s) had errors.")
