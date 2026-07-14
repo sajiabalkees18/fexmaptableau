@@ -340,235 +340,298 @@ def apply_llm_translations(parsed_results, llm_options):
 
 
 def _numeric_measure_candidates(field_df):
-    """Return likely additive numeric fields, keeping source-table context when available."""
+    """Reuses the same value-field heuristic as the rule-based DAX inspector,
+    so the AI payload and the rule-based fallback stay consistent."""
     candidates = []
     if field_df is None or field_df.empty:
         return candidates
-
-    value_words = (
-        r'ORDER_VALUE|DOLLARS?_ORDERED|DOLLARS?_INVOICED|POUNDS?_ORDERED|'
-        r'POUNDS?_INVOICED|QTY|QUANTITY|RUN_HRS|DELAY_HRS|AMOUNT|COST|'
-        r'SALES|PRICE|COUNT|TOTAL|HOURS?|MINUTES?|BALANCE|REVENUE'
-    )
+    value_words = r'ORDER_VALUE|DOLLARS?_ORDERED|DOLLARS?_INVOICED|POUNDS?_ORDERED|POUNDS?_INVOICED|QTY|QUANTITY|RUN_HRS|DELAY_HRS|AMOUNT|COST|SALES|PRICE|COUNT|TOTAL'
     helper_words = r'DATE|DAY|OFFSET|RANK|SEQ|SEQUENCE|KEY|CODE|STATUS|FLAG|YEAR|MONTH|WEEK'
-    if 'Fields Used' not in field_df.columns:
+    field_col = 'Fields Used'
+    if field_col not in field_df.columns:
         return candidates
-
-    seen = set()
-    for _, row in field_df.iterrows():
-        field = str(row.get('Fields Used', '') or '').strip()
-        if not field or field in seen:
-            continue
+    for field in field_df[field_col].dropna().astype(str).unique():
         if re.search(value_words, field, re.IGNORECASE) and not re.search(helper_words, field, re.IGNORECASE):
-            candidates.append({
-                'field': field,
-                'source_table': str(row.get('Source Table', '') or '').strip(),
-                'field_origin': str(row.get('Field Origin', '') or '').strip(),
-                'field_role': str(row.get('Field Role', '') or '').strip(),
-            })
-            seen.add(field)
-    return candidates[:15]
-
-
-def _compact_records(df, columns, limit=30, text_limit=220):
-    """Convert selected DataFrame columns to compact JSON-safe records."""
-    if df is None or df.empty:
-        return []
-    records = []
-    for _, row in df.head(limit).iterrows():
-        item = {}
-        for out_name, source_name in columns.items():
-            value = str(row.get(source_name, '') or '').strip()
-            if value:
-                item[out_name] = value[:text_limit]
-        if item:
-            records.append(item)
-    return records
+            candidates.append(field)
+    return list(dict.fromkeys(candidates))[:15]
 
 
 def build_ai_build_plan_payload(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df):
-    """Build a compact but implementation-oriented report summary for one LLM call."""
+    """Builds a small, deduplicated JSON-ready summary of one report to send to
+    the LLM. Deliberately avoids sending raw .fex text or every individual
+    formula/filter row — only distinct table/field names, grouped counts, and
+    the few genuinely high-risk items (MATCH FILE, JOIN TO ALL, oversized
+    mapping tables) get full detail. This keeps the request to a few hundred
+    tokens even on large, complex reports."""
+
+    def col(df, name, default=''):
+        return df[name] if df is not None and not df.empty and name in df.columns else pd.Series(dtype=str)
 
     sources = []
     if source_df is not None and not source_df.empty and 'Source Name' in source_df.columns:
-        real = source_df
-        if 'Notes' in source_df.columns:
-            real = source_df[source_df['Notes'].astype(str).eq('Original report source')]
-            if real.empty:
-                real = source_df
-        for _, row in real.head(25).iterrows():
-            sources.append({
-                'name': str(row.get('Source Name', '') or '').strip(),
-                'type': str(row.get('Detected Source Type', '') or '').strip(),
-                'raw_reference': str(row.get('FILEDEF / Raw Source Reference', '') or '').strip()[:220],
-                'suggested_layer': str(row.get('Suggested Power BI Layer', '') or '').strip(),
-            })
-        sources = [x for x in sources if x['name']]
+        real = source_df[source_df.get('Notes', '') == 'Original report source'] if 'Notes' in source_df.columns else source_df
+        sources = unique_text_values(real['Source Name'].dropna().astype(str).tolist())[:20]
 
-    lineage_steps = _compact_records(
-        lineage_df,
-        {
-            'step_no': 'Step #',
-            'step_type': 'Step Type',
-            'inputs': 'Input Table(s)',
-            'operation': 'What Happens In This Step',
-            'output': 'Output Table',
-            'output_role': 'Output Role',
-            'keys': 'Key Fields / BY / ACROSS',
-            'formulas': 'Formulas Created',
-            'filters': 'Filters Applied',
-        },
-        limit=40,
-        text_limit=300,
-    )
+    hold_steps = []
+    if lineage_df is not None and not lineage_df.empty:
+        for _, row in lineage_df.sort_values('Step #').iterrows():
+            output_table = str(row.get('Output Table', '') or '').strip()
+            if not output_table:
+                continue
+            hold_steps.append({
+                'table': output_table,
+                'does': str(row.get('What Happens In This Step', ''))[:80],
+                'keys': str(row.get('Key Fields / BY / ACROSS', ''))[:60],
+            })
+    hold_steps = hold_steps[:30]
 
     joins = []
+    high_risk_joins = []
     if join_df is not None and not join_df.empty:
-        for _, row in join_df.head(30).iterrows():
-            joins.append({
-                'type': str(row.get('Mapping Type', '') or '').strip(),
-                'from_table': str(row.get('From Table', '') or '').strip(),
-                'from_key': str(row.get('From Key', '') or '').strip(),
-                'to_table': str(row.get('To Table', '') or '').strip(),
-                'to_key': str(row.get('To Key', '') or '').strip(),
-                'mode': str(row.get('WebFOCUS Join Mode', '') or '').strip(),
-                'output_hold': str(row.get('Output HOLD', '') or '').strip(),
-                'raw': str(row.get('Raw WebFOCUS Statement', '') or '').strip()[:350],
-            })
+        for _, row in join_df.iterrows():
+            mapping_type = str(row.get('Mapping Type', ''))
+            entry = {
+                'type': mapping_type,
+                'left': f"{row.get('From Table', '')}[{row.get('From Key', '')}]",
+                'right': f"{row.get('To Table', '')}[{row.get('To Key', '')}]",
+            }
+            joins.append(entry)
+            join_mode = str(row.get('WebFOCUS Join Mode', '')).upper()
+            if mapping_type == 'MATCH FILE' or join_mode == 'JOIN TO ALL':
+                high_risk_joins.append({**entry, 'raw': str(row.get('Raw WebFOCUS Statement', ''))[:200]})
 
-    filters = []
+    filter_summary = []
+    flagged_filters = []
     if filter_df is not None and not filter_df.empty:
         seen = set()
         for _, row in filter_df.iterrows():
-            expr = str(row.get('Expression', '') or '').strip()
-            if not expr or expr in seen:
+            expr = str(row.get('Expression', ''))
+            key = expr[:40]
+            if key in seen:
                 continue
-            seen.add(expr)
-            filters.append({
-                'type': str(row.get('Filter Type', '') or '').strip(),
-                'expression': expr[:350],
-                'parameter': str(row.get('Parameter', '') or '').strip(),
-                'fields': str(row.get('Fields Used', '') or '').strip(),
-            })
-            if len(filters) >= 30:
-                break
+            seen.add(key)
+            entry = {'type': str(row.get('Filter Type', '')), 'expr': expr[:80]}
+            filter_summary.append(entry)
+            # Flag large inclusion/exclusion lists (many AND/OR values) as
+            # candidates for a parameter table rather than a hardcoded filter.
+            if expr.count("' AND '") >= 4 or expr.count("' OR '") >= 4:
+                flagged_filters.append({'expr': expr[:300], 'value_count': expr.count("'") // 2})
+        filter_summary = filter_summary[:20]
 
-    formulas = _compact_records(
-        formula_df,
-        {
-            'field': 'Field Name',
-            'source': 'Formula Source',
-            'type': 'Formula Type',
-            'datatype': 'Result Datatype',
-            'raw_formula': 'Raw WebFOCUS Formula',
-            'raw_columns': 'Raw Columns Used',
-            'parameters': 'Parameters',
-        },
-        limit=30,
-        text_limit=350,
-    )
+    formula_type_counts = {}
+    if formula_df is not None and not formula_df.empty and 'Formula Type' in formula_df.columns:
+        for ftype in formula_df['Formula Type'].dropna().astype(str):
+            for part in ftype.split(' + '):
+                formula_type_counts[part] = formula_type_counts.get(part, 0) + 1
+
+    mapping_tables = []
+    if mapping_df is not None and not mapping_df.empty and 'Mapping Table Name' in mapping_df.columns:
+        for name, group in mapping_df.groupby('Mapping Table Name'):
+            mapping_tables.append({
+                'name': str(name),
+                'rows': int(len(group)),
+                'performance_risk': len(group) >= 10000,
+            })
 
     final_shape = ''
     final_output = ''
     if final_df is not None and not final_df.empty:
-        final_shape = str(final_df.iloc[0].get('Dataset Shape', '') or '').strip()
-        final_output = str(final_df.iloc[0].get('Recommended Final Dataset', '') or '').strip()
-
+        final_shape = str(final_df.iloc[0].get('Dataset Shape', ''))
+        final_output = str(final_df.iloc[0].get('Recommended Final Dataset', ''))
+    
     field_inventory = []
+
     if field_df is not None and not field_df.empty:
         seen_fields = set()
+
         for _, row in field_df.iterrows():
             field = str(row.get('Fields Used', '') or '').strip()
             table = str(row.get('Source Table', '') or '').strip()
+
             key = (table, field)
+
             if not field or key in seen_fields:
                 continue
+
             seen_fields.add(key)
+
             field_inventory.append({
                 'table': table,
                 'field': field,
                 'origin': str(row.get('Field Origin', '') or '').strip(),
                 'role': str(row.get('Field Role', '') or '').strip(),
-                'shown': str(row.get('Is Field Shown In Report', '') or '').strip(),
                 'datatype': str(row.get('Result Datatype', '') or '').strip(),
+                'shown_in_report': str(
+                    row.get('Is Field Shown In Report', '') or ''
+                ).strip(),
             })
-            if len(field_inventory) >= 80:
+
+            if len(field_inventory) >= 60:
                 break
-
-    mapping_tables = []
-    if mapping_df is not None and not mapping_df.empty and 'Mapping Table Name' in mapping_df.columns:
-        for name, group in mapping_df.groupby('Mapping Table Name', dropna=False):
-            name = str(name or '').strip()
-            if not name:
-                continue
-            duplicate_key_risk = False
-            key_columns = [c for c in group.columns if 'key' in c.lower() or 'from' in c.lower()]
-            for key_col in key_columns[:2]:
-                values = group[key_col].dropna().astype(str)
-                if not values.empty and values.duplicated().any():
-                    duplicate_key_risk = True
-                    break
-            mapping_tables.append({
-                'name': name,
-                'rows': int(len(group)),
-                'performance_risk': len(group) >= 10000,
-                'duplicate_key_risk': duplicate_key_risk,
-            })
-
     return {
-        'report_name': str(report_row.get('FEX Name', '') or '').strip(),
-        'output_format': str(report_row.get('Output Format', '') or '').strip(),
-        'final_output_table': final_output or str(report_row.get('Recommended Final Dataset', '') or '').strip(),
+        'report_name': str(report_row.get('FEX Name', '')),
+        'final_output_table': final_output or str(report_row.get('Recommended Final Dataset', '')),
         'final_dataset_shape': final_shape,
+        'output_type': str(report_row.get('Output Format', '')),
         'sources': sources,
-        'lineage_steps': lineage_steps,
+        'hold_staging_steps': hold_steps,
         'joins': joins,
-        'filters': filters,
-        'formulas': formulas,
+        'high_risk_joins': high_risk_joins,
+        'filters_sample': filter_summary,
+        'flagged_large_filters': flagged_filters,
+        'formula_type_counts': formula_type_counts,
         'mapping_tables': mapping_tables,
-        'field_inventory': field_inventory,
         'numeric_measure_candidates': _numeric_measure_candidates(field_df),
+        'field_inventory': field_inventory,
+        
     }
 
 
-AI_BUILD_PLAN_SYSTEM_PROMPT = """You are a senior WebFOCUS-to-Power-BI migration engineer.
-You receive a structured summary produced by a parser. Treat it as evidence, not as complete source code.
-Create an implementation-oriented migration plan that saves a Power BI developer real analysis and setup time.
+AI_BUILD_PLAN_SYSTEM_PROMPT = """
+You are a senior WebFOCUS-to-Power-BI migration engineer.
 
-Return ONLY strict JSON with exactly these top-level keys:
+You receive a structured summary produced by a parser. Treat the input as
+evidence, not as complete source code.
+
+Create an implementation-oriented Power BI migration plan that reduces the
+analysis and setup work required from the report developer.
+
+Return ONLY valid JSON with exactly these top-level keys:
+
 {
-  "executive_summary": "...",
-  "confidence_note": "...",
-  "processing_flow": ["..."],
-  "source_and_staging": [{"webfocus_object":"...","object_type":"...","power_bi_object":"...","action":"...","confidence":"High|Medium|Low"}],
-  "build_decisions": [{"step":1,"webfocus_logic":"...","recommended_layer":"SQL View|Power Query|Data Model|DAX|Visual|Manual Review","implementation":"...","objects":"...","confidence":"High|Medium|Low","validation":"..."}],
-  "starter_sql": {"code":"...","status":"Ready starter|Pseudocode|Not enough evidence","assumptions":["..."]},
-  "power_query_steps": [{"step":1,"action":"...","why":"...","confidence":"High|Medium|Low"}],
-  "model_design": {"recommended_grain":"...","fact_table":"...","dimensions":["..."],"relationships":[{"from":"...","to":"...","cardinality":"...","cross_filter":"...","implementation":"Merge|Relationship|Manual Review","note":"..."}],"grain_risks":["..."]},
-  "dax_measures": [{"name":"...","dax":"...","confidence":"High|Medium|Low","risk":"...","validation":"..."}],
-  "report_build": [{"object":"...","fields":["..."],"filters":["..."],"notes":"...","confidence":"High|Medium|Low"}],
-  "risks_unknowns": [{"severity":"High|Medium|Low","type":"Confirmed issue|Likely risk|Missing information|Manual decision","detail":"...","action":"..."}],
-  "validation_checks": [{"category":"...","check":"...","expected":"..."}],
-  "priority_checklist": ["..."]
+  "executive_summary": "",
+  "processing_flow": [],
+  "source_and_staging": [],
+  "build_decisions": [],
+  "starter_sql": {
+    "status": "",
+    "code": "",
+    "assumptions": []
+  },
+  "power_query_steps": [],
+  "model_design": {
+    "recommended_grain": "",
+    "fact_table": "",
+    "dimensions": [],
+    "relationships": [],
+    "grain_risks": []
+  },
+  "dax_measures": [],
+  "risks_unknowns": [],
+  "validation_checks": [],
+  "priority_checklist": []
 }
 
-Critical rules:
-- Never invent table names, field names, filters, joins, formulas, visuals, or business meaning not present in the input.
-- Clearly distinguish physical/original sources from HOLD or staging outputs.
-- A mapping table is NOT a performance risk merely because it has a few hundred rows. Only flag performance when performance_risk=true. If duplicate_key_risk=true, flag key uniqueness instead.
-- Do not output a simple SUM measure when the input indicates long/unpivoted data, repeated aggregation values, or uncertain grain. In that case either provide a safer pattern using VALUES/MAX only when supported by named fields, or omit the measure and state that grain must be validated.
-- For every join, state the expected cardinality only if evidence supports it. Otherwise use "Unknown - validate".
-- Prefer upstream SQL for source filtering and stable aggregation; Power Query for shaping, merges, unpivot/pivot, and mapping; relationships for separate model tables; DAX for report-context calculations only.
-- starter_sql must use only names present in the input. When exact expressions or join types are missing, label it Pseudocode and add assumptions rather than guessing.
-- report_build must be empty when the parser provides no visual/layout evidence. Do not invent charts.
-- Include concrete reconciliation checks: row count, distinct key count, unmatched join keys, duplicate keys, numeric totals, date boundaries, and parameter test cases, but only name fields available in the input.
-- Keep the plan concise and implementation-ready. Avoid generic advice.
-"""
+Required structures:
 
+source_and_staging:
+[
+  {
+    "webfocus_object": "",
+    "object_type": "Original source|HOLD staging|Final output|Unknown",
+    "power_bi_object": "",
+    "action": "",
+    "confidence": "High|Medium|Low"
+  }
+]
+
+build_decisions:
+[
+  {
+    "step": 1,
+    "webfocus_logic": "",
+    "recommended_layer": "SQL View|Power Query|Data Model|DAX|Visual|Manual Review",
+    "implementation": "",
+    "objects": "",
+    "confidence": "High|Medium|Low",
+    "validation": ""
+  }
+]
+
+power_query_steps:
+[
+  {
+    "step": 1,
+    "action": "",
+    "why": "",
+    "confidence": "High|Medium|Low"
+  }
+]
+
+relationships:
+[
+  {
+    "from": "",
+    "to": "",
+    "cardinality": "",
+    "cross_filter": "",
+    "implementation": "Merge|Relationship|Manual Review",
+    "note": ""
+  }
+]
+
+dax_measures:
+[
+  {
+    "name": "",
+    "dax": "",
+    "confidence": "High|Medium|Low",
+    "risk": "",
+    "validation": ""
+  }
+]
+
+risks_unknowns:
+[
+  {
+    "severity": "High|Medium|Low",
+    "type": "Confirmed issue|Likely risk|Missing information|Manual decision",
+    "detail": "",
+    "action": ""
+  }
+]
+
+validation_checks:
+[
+  {
+    "category": "",
+    "check": "",
+    "expected": ""
+  }
+]
+
+Rules:
+
+- Never invent table names, field names, formulas, joins, filters, visuals,
+  or business meanings that are not present in the input.
+- Clearly distinguish original source tables from HOLD/staging tables.
+- A mapping table with a few hundred rows is not a performance issue.
+  Only flag mapping-table performance when performance_risk is true.
+- If the final dataset is long or unpivoted, do not automatically create
+  simple SUM measures because values may repeat.
+- When dataset grain is uncertain, either omit the measure or mark it as
+  requiring grain validation.
+- Do not claim a relationship is one-to-many unless the input proves key
+  uniqueness. Otherwise say "Unknown - validate".
+- Prefer SQL for stable source filtering and aggregation.
+- Prefer Power Query for shaping, merges, cleanup, mapping and unpivoting.
+- Prefer model relationships when tables should remain separate.
+- Prefer DAX only for calculations that depend on report filter context.
+- Starter SQL must use only table and field names present in the input.
+- If the exact join type or formula is unavailable, return pseudocode and
+  clearly list the assumptions.
+- Do not invent report visuals when no layout evidence exists.
+- Include useful validation checks such as row counts, distinct key counts,
+  duplicate keys, unmatched join keys, totals, date boundaries and parameter
+  tests, but only reference fields present in the input.
+- Keep the answer concise and implementation-ready.
+""".strip()
 
 def generate_ai_build_plan(client, model, payload):
-    """Make one cached API call and return the strict JSON build plan."""
+    """Single on-demand API call. Returns a dict matching the schema in
+    AI_BUILD_PLAN_SYSTEM_PROMPT, or a dict with an 'error' key on failure."""
     user_prompt = json.dumps(payload, ensure_ascii=False)
+
     try:
         response = client.responses.create(
             model=model,
@@ -577,7 +640,7 @@ def generate_ai_build_plan(client, model, payload):
                 {"role": "user", "content": user_prompt},
             ],
             temperature=0.1,
-            max_output_tokens=3200,
+            max_output_tokens=2600,
         )
         data = parse_llm_json(response.output_text)
         if not data:
@@ -585,24 +648,41 @@ def generate_ai_build_plan(client, model, payload):
         return data
     except Exception as e:
         return {'error': f'LLM error: {e}'}
-
-
-def _render_plan_table(records, columns=None):
+    
+def render_plan_table(records, preferred_columns=None):
     if not records:
         return False
-    df = pd.DataFrame(records)
-    if columns:
-        existing = [c for c in columns if c in df.columns]
-        if existing:
-            df = df[existing]
-    st.dataframe(df, use_container_width=True, hide_index=True)
-    return True
+
+    try:
+        df = pd.DataFrame(records)
+
+        if preferred_columns:
+            available = [
+                column
+                for column in preferred_columns
+                if column in df.columns
+            ]
+
+            if available:
+                df = df[available]
+
+        st.dataframe(
+            df,
+            use_container_width=True,
+            hide_index=True,
+        )
+
+        return True
+
+    except Exception as exc:
+        st.warning(f"Could not display this plan section: {exc}")
+        return False    
 
 
 def render_ai_build_plan(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df):
     st.markdown(
-        "Creates an **implementation-oriented Power BI migration plan** from this report's detected sources, "
-        "HOLD steps, joins, filters, formulas, and fields. One API call is cached per report for this session."
+        "Generates a build plan **specific to this report's actual tables, joins, and fields** using the OpenAI API — "
+        "one call per report, cached for this session so re-viewing the tab doesn't re-spend tokens."
     )
 
     client = get_openai_client()
@@ -613,156 +693,267 @@ def render_ai_build_plan(report_row, source_df, lineage_df, join_df, filter_df, 
         )
         return
 
-    report_key = re.sub(
-        r'[^A-Za-z0-9_]+', '_',
-        str(report_row.get('FEX Name', '')) + '_' + str(report_row.get('File Path', ''))
-    )
+    report_key = re.sub(r'[^A-Za-z0-9_]+', '_', str(report_row.get('FEX Name', '')) + '_' + str(report_row.get('File Path', '')))
     cache = st.session_state.setdefault('ai_build_plan_cache_v2', {})
 
-    generate_clicked = st.button(
-        "Generate AI build plan" if report_key not in cache else "Regenerate AI build plan",
-        key=f"ai_build_plan_v2_btn_{report_key}",
-    )
+    col_gen, col_regen = st.columns([0.5, 0.5])
+    with col_gen:
+        generate_clicked = st.button(
+            "Generate AI build plan" if report_key not in cache else "Regenerate AI build plan",
+            key=f"ai_build_plan_btn_{report_key}",
+        )
 
     if generate_clicked:
         payload = build_ai_build_plan_payload(
             report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df
         )
-        with st.spinner("Building implementation plan with OpenAI..."):
+        with st.spinner("Calling OpenAI (one request for this report)..."):
             result = generate_ai_build_plan(client, "gpt-4.1-mini", payload)
         cache[report_key] = result
 
     result = cache.get(report_key)
     if result is None:
-        st.info("Generate the plan to see implementation steps, starter SQL, model design, risks, and validation checks.")
+        st.info("Click the button above to generate an AI-enhanced plan for this report.")
         return
+
     if result.get('error'):
         st.error(result['error'])
         return
 
     st.markdown("#### Executive Summary")
     st.write(result.get('executive_summary', '') or "Not returned.")
-    if result.get('confidence_note'):
-        st.caption(result['confidence_note'])
+
 
     st.markdown("#### Processing Flow")
-    flow = result.get('processing_flow') or []
-    if flow:
-        st.code("\n↓\n".join(str(x) for x in flow), language=None)
+
+    processing_flow = result.get('processing_flow') or []
+
+    if processing_flow:
+        st.code(
+            "\n↓\n".join(str(item) for item in processing_flow),
+            language=None,
+        )
     else:
-        st.info("No processing flow could be established from the parsed evidence.")
+        st.info("No processing flow could be established.")
+
 
     st.markdown("#### Source and Staging Objects")
-    if not _render_plan_table(
+
+    if not render_plan_table(
         result.get('source_and_staging') or [],
-        ['webfocus_object', 'object_type', 'power_bi_object', 'action', 'confidence'],
+        [
+            'webfocus_object',
+            'object_type',
+            'power_bi_object',
+            'action',
+            'confidence',
+        ],
     ):
-        st.info("No source/staging recommendations returned.")
+        st.info("No source or staging recommendations returned.")
+
 
     st.markdown("#### Build Decision Table")
-    if not _render_plan_table(
-        result.get('build_decisions') or [],
-        ['step', 'webfocus_logic', 'recommended_layer', 'implementation', 'objects', 'confidence', 'validation'],
-    ):
-        st.info("No build decisions returned.")
 
-    st.markdown("#### Starter SQL")
-    sql = result.get('starter_sql') or {}
-    status = sql.get('status', 'Not enough evidence')
-    st.caption(f"Status: {status}")
-    if sql.get('code'):
-        st.code(sql['code'], language='sql')
-    assumptions = sql.get('assumptions') or []
-    if assumptions:
-        with st.expander("SQL assumptions and gaps"):
-            for item in assumptions:
-                st.write(f"- {item}")
+if not render_plan_table(
+    result.get('build_decisions') or [],
+    [
+        'step',
+        'webfocus_logic',
+        'recommended_layer',
+        'implementation',
+        'objects',
+        'confidence',
+        'validation',
+    ],
+):
+    st.info("No build decisions returned.")
 
-    st.markdown("#### Power Query Build Steps")
-    pq_steps = result.get('power_query_steps') or []
-    if pq_steps:
-        for idx, item in enumerate(pq_steps, start=1):
-            action = item.get('action', '') if isinstance(item, dict) else str(item)
-            why = item.get('why', '') if isinstance(item, dict) else ''
-            confidence = item.get('confidence', '') if isinstance(item, dict) else ''
-            label = action
-            if confidence:
-                label += f" [{confidence}]"
-            st.checkbox(label, key=f"ai_pq_v2_{report_key}_{idx}")
-            if why:
-                st.caption(why)
+
+st.markdown("#### Starter SQL")
+
+starter_sql = result.get('starter_sql') or {}
+
+st.caption(
+    "Status: "
+    + str(starter_sql.get('status', 'Not enough evidence'))
+)
+
+if starter_sql.get('code'):
+    st.code(
+        starter_sql['code'],
+        language='sql',
+    )
+else:
+    st.info("There was not enough evidence to create starter SQL.")
+
+assumptions = starter_sql.get('assumptions') or []
+
+if assumptions:
+    with st.expander("SQL assumptions and missing information"):
+        for assumption in assumptions:
+            st.write(f"- {assumption}")
+
+
+st.markdown("#### Power Query Steps")
+
+power_query_steps = result.get('power_query_steps') or []
+
+if not power_query_steps:
+    st.info("No supported Power Query steps returned.")
+
+for index, item in enumerate(power_query_steps, start=1):
+    if isinstance(item, dict):
+        action = str(item.get('action', '') or '')
+        why = str(item.get('why', '') or '')
+        confidence = str(item.get('confidence', '') or '')
     else:
-        st.info("No supported Power Query steps returned.")
+        action = str(item)
+        why = ''
+        confidence = ''
 
-    st.markdown("#### Model Design")
-    model = result.get('model_design') or {}
-    if model.get('recommended_grain'):
-        st.write(f"**Recommended grain:** {model['recommended_grain']}")
-    if model.get('fact_table'):
-        st.write(f"**Fact table:** {model['fact_table']}")
-    if model.get('dimensions'):
-        st.write("**Dimensions:** " + ', '.join(model['dimensions']))
-    if not _render_plan_table(
-        model.get('relationships') or [],
-        ['from', 'to', 'cardinality', 'cross_filter', 'implementation', 'note'],
-    ):
-        st.info("No model relationships could be recommended confidently.")
-    for risk in model.get('grain_risks') or []:
+    label = action or f"Power Query step {index}"
+
+    if confidence:
+        label += f" [{confidence}]"
+
+    st.checkbox(
+        label,
+        key=f"ai_pq_improved_{report_key}_{index}",
+    )
+
+    if why:
+        st.caption(why)
+
+
+st.markdown("#### Model Design")
+
+model_design = result.get('model_design') or {}
+
+if model_design.get('recommended_grain'):
+    st.write(
+        "**Recommended grain:** "
+        + str(model_design['recommended_grain'])
+    )
+
+if model_design.get('fact_table'):
+    st.write(
+        "**Fact table:** "
+        + str(model_design['fact_table'])
+    )
+
+dimensions = model_design.get('dimensions') or []
+
+if dimensions:
+    st.write(
+        "**Dimensions:** "
+        + ', '.join(str(item) for item in dimensions)
+    )
+
+if not render_plan_table(
+    model_design.get('relationships') or [],
+    [
+        'from',
+        'to',
+        'cardinality',
+        'cross_filter',
+        'implementation',
+        'note',
+    ],
+):
+    st.info("No model relationships could be recommended confidently.")
+
+for risk in model_design.get('grain_risks') or []:
+    st.warning(str(risk))
+
+
+st.markdown("#### DAX Measures")
+
+dax_measures = result.get('dax_measures') or []
+
+if not dax_measures:
+    st.info(
+        "No safe DAX measures were generated. "
+        "This is appropriate when dataset grain is uncertain."
+    )
+
+for measure in dax_measures:
+    if not isinstance(measure, dict):
+        continue
+
+    name = str(measure.get('name', 'Measure'))
+    dax = str(measure.get('dax', '') or '')
+    confidence = str(measure.get('confidence', '') or '')
+    risk = str(measure.get('risk', '') or '')
+    validation = str(measure.get('validation', '') or '')
+
+    st.markdown(f"**{name}**")
+
+    if confidence:
+        st.caption(f"Confidence: {confidence}")
+
+    if dax:
+        st.code(dax, language='DAX')
+
+    if risk:
         st.warning(risk)
 
-    st.markdown("#### DAX Measures")
-    measures = result.get('dax_measures') or []
-    if not measures:
-        st.info("No safe DAX measures were generated. This is appropriate when dataset grain is uncertain.")
-    for measure in measures:
-        name = measure.get('name', 'Measure')
-        dax = measure.get('dax', '')
-        st.code(f"{name} =\n{dax}", language='DAX')
-        meta = ' · '.join(x for x in [
-            f"Confidence: {measure.get('confidence', '')}" if measure.get('confidence') else '',
-            f"Risk: {measure.get('risk', '')}" if measure.get('risk') else '',
-            f"Validate: {measure.get('validation', '')}" if measure.get('validation') else '',
-        ] if x)
-        if meta:
-            st.caption(meta)
+    if validation:
+        st.caption(f"Validation: {validation}")
 
-    st.markdown("#### Report / Visual Build")
-    if not _render_plan_table(
-        result.get('report_build') or [],
-        ['object', 'fields', 'filters', 'notes', 'confidence'],
-    ):
-        st.info("No visual or layout evidence was detected, so the plan does not invent visuals.")
 
-    st.markdown("#### Risks and Unknowns")
-    risks = result.get('risks_unknowns') or []
-    if risks:
-        for risk in risks:
-            severity = str(risk.get('severity', 'Medium')).upper()
-            text = f"{risk.get('type', 'Risk')}: {risk.get('detail', '')}"
-            if risk.get('action'):
-                text += f" Action: {risk['action']}"
-            if severity == 'HIGH':
-                st.error(text)
-            elif severity == 'LOW':
-                st.info(text)
-            else:
-                st.warning(text)
-    else:
-        st.info("No specific risks returned.")
+st.markdown("#### Risks and Unknowns")
 
-    st.markdown("#### Validation Pack")
-    if not _render_plan_table(
-        result.get('validation_checks') or [],
-        ['category', 'check', 'expected'],
-    ):
-        st.info("No validation checks returned.")
+if not render_plan_table(
+    result.get('risks_unknowns') or [],
+    [
+        'severity',
+        'type',
+        'detail',
+        'action',
+    ],
+):
+    st.info("No additional risks or unknowns returned.")
 
-    st.markdown("#### Priority Checklist")
-    checklist = result.get('priority_checklist') or []
-    if not checklist:
-        st.info("No checklist items returned.")
-    for idx, item in enumerate(checklist, start=1):
-        st.write(f"{idx}. {item}")
+
+st.markdown("#### Validation Pack")
+
+validation_checks = result.get('validation_checks') or []
+
+if validation_checks:
+    for index, check in enumerate(validation_checks, start=1):
+        if isinstance(check, dict):
+            category = str(check.get('category', '') or '')
+            text = str(check.get('check', '') or '')
+            expected = str(check.get('expected', '') or '')
+
+            label = f"{category}: {text}" if category else text
+
+            st.checkbox(
+                label,
+                key=f"ai_validation_{report_key}_{index}",
+            )
+
+            if expected:
+                st.caption(f"Expected: {expected}")
+        else:
+            st.checkbox(
+                str(check),
+                key=f"ai_validation_{report_key}_{index}",
+            )
+else:
+    st.info("No validation checks returned.")
+
+
+st.markdown("#### Priority Checklist")
+
+priority_checklist = result.get('priority_checklist') or []
+
+if not priority_checklist:
+    st.info("No priority checklist returned.")
+
+for index, item in enumerate(priority_checklist, start=1):
+    st.write(f"{index}. {item}")
+
 
 def normalize_program_name(value):
     if value is None:
