@@ -1,7 +1,6 @@
 import re
 import json
 import zipfile
-import hashlib
 from io import BytesIO
 from html import escape
 from pathlib import Path
@@ -357,68 +356,13 @@ def _numeric_measure_candidates(field_df):
     return list(dict.fromkeys(candidates))[:15]
 
 
-# -----------------------------------------------------------------------------
-# 1. PAYLOAD — same shape as before, plus an explicit "allowed field" inventory
-#    used later to catch invented fields (the SALES bug from doc 2 point 2/9).
-# -----------------------------------------------------------------------------
-
-def _collect_allowed_fields(payload, field_df):
-    """Deterministic whitelist of every table/field name the parser actually
-    found for this report. Any table/column name in AI output that is NOT in
-    this set gets flagged as a possible hallucination — this is the guard
-    doc 1 asked for ('Reject any generated SQL or DAX that uses unknown
-    fields') implemented as a visible warning rather than a hard rejection,
-    since a hard rejection would also block correct dialect keywords/aliases.
-    """
-    allowed = set()
-
-    def add(value):
-        text = str(value or '').strip().upper()
-        if text:
-            allowed.add(text)
-
-    for s in payload.get('sources', []):
-        add(s)
-
-    for step in payload.get('hold_staging_steps', []):
-        add(step.get('table', ''))
-        for tok in re.split(r'[,\s]+', str(step.get('keys', ''))):
-            add(tok)
-
-    for j in payload.get('joins', []) + payload.get('high_risk_joins', []):
-        for side in ('left', 'right'):
-            ref = str(j.get(side, ''))
-            m = re.match(r'([^\[]+)(?:\[([^\]]+)\])?', ref)
-            if m:
-                add(m.group(1))
-                add(m.group(2))
-
-    for m in payload.get('mapping_tables', []):
-        add(m.get('name', ''))
-
-    for f in payload.get('numeric_measure_candidates', []):
-        add(f)
-
-    add(payload.get('final_output_table', ''))
-    add(payload.get('report_name', ''))
-
-    if field_df is not None and not field_df.empty and 'Fields Used' in field_df.columns:
-        for f in field_df['Fields Used'].dropna().astype(str):
-            add(f)
-    if field_df is not None and not field_df.empty and 'Source Table' in field_df.columns:
-        for t in field_df['Source Table'].dropna().astype(str):
-            add(t)
-
-    return allowed
-
-
 def build_ai_build_plan_payload(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df):
     """Builds a small, deduplicated JSON-ready summary of one report to send to
     the LLM. Deliberately avoids sending raw .fex text or every individual
     formula/filter row — only distinct table/field names, grouped counts, and
     the few genuinely high-risk items (MATCH FILE, JOIN TO ALL, oversized
-    mapping tables) get full detail. Also builds the allowed-field whitelist
-    used to flag possibly-invented fields in AI output."""
+    mapping tables) get full detail. This keeps the request to a few hundred
+    tokens even on large, complex reports."""
 
     def col(df, name, default=''):
         return df[name] if df is not None and not df.empty and name in df.columns else pd.Series(dtype=str)
@@ -438,7 +382,6 @@ def build_ai_build_plan_payload(report_row, source_df, lineage_df, join_df, filt
                 'table': output_table,
                 'does': str(row.get('What Happens In This Step', ''))[:80],
                 'keys': str(row.get('Key Fields / BY / ACROSS', ''))[:60],
-                'input': str(row.get('Input Table(s)', ''))[:80],
             })
     hold_steps = hold_steps[:30]
 
@@ -481,20 +424,13 @@ def build_ai_build_plan_payload(report_row, source_df, lineage_df, join_df, filt
             for part in ftype.split(' + '):
                 formula_type_counts[part] = formula_type_counts.get(part, 0) + 1
 
-    # --- doc 2, point 2: the old ">100 rows = large" flag was misleading
-    # (263 rows is small). Row count alone is not a real risk signal for a
-    # mapping/lookup table; what matters is whether the key is unique and
-    # whether it's large enough to affect load/merge performance. We raise
-    # the bar substantially and stop calling it "large" in the payload — the
-    # AI prompt is instructed to only warn about performance for genuinely
-    # big tables and to instead ask about key uniqueness for everything else.
     mapping_tables = []
     if mapping_df is not None and not mapping_df.empty and 'Mapping Table Name' in mapping_df.columns:
         for name, group in mapping_df.groupby('Mapping Table Name'):
             mapping_tables.append({
                 'name': name,
                 'rows': len(group),
-                'performance_risk': len(group) > 5000,
+                'flag_large': len(group) > 100,
             })
 
     final_shape = ''
@@ -503,7 +439,7 @@ def build_ai_build_plan_payload(report_row, source_df, lineage_df, join_df, filt
         final_shape = str(final_df.iloc[0].get('Dataset Shape', ''))
         final_output = str(final_df.iloc[0].get('Recommended Final Dataset', ''))
 
-    payload = {
+    return {
         'report_name': str(report_row.get('FEX Name', '')),
         'final_output_table': final_output or str(report_row.get('Recommended Final Dataset', '')),
         'final_dataset_shape': final_shape,
@@ -518,240 +454,40 @@ def build_ai_build_plan_payload(report_row, source_df, lineage_df, join_df, filt
         'mapping_tables': mapping_tables,
         'numeric_measure_candidates': _numeric_measure_candidates(field_df),
     }
-    payload['_allowed_fields'] = sorted(_collect_allowed_fields(payload, field_df))
-    return payload
 
 
-def _payload_for_prompt(payload):
-    """Strip the internal whitelist before sending to the model — it's for
-    our own post-hoc validation, not model input."""
-    return {k: v for k, v in payload.items() if not k.startswith('_')}
+AI_BUILD_PLAN_SYSTEM_PROMPT = """You are a senior BI migration engineer converting WebFOCUS reports to Power BI.
+You receive a compact structured JSON summary of one already-parsed report (sources, staging/HOLD steps, joins, filters, formula type counts, mapping tables). You do not see the raw WebFOCUS code.
 
-
-# -----------------------------------------------------------------------------
-# 2. FIELD-HALLUCINATION GUARD (doc 1, step 10 + doc 2, point 2/9)
-# -----------------------------------------------------------------------------
-
-_IGNORED_CODE_TOKENS = {
-    'SELECT', 'FROM', 'WHERE', 'JOIN', 'ON', 'LEFT', 'RIGHT', 'FULL', 'OUTER',
-    'INNER', 'GROUP', 'BY', 'ORDER', 'AS', 'AND', 'OR', 'NOT', 'NULL', 'IS',
-    'IN', 'CASE', 'WHEN', 'THEN', 'ELSE', 'END', 'SUM', 'COUNT',
-    'DISTINCTCOUNT', 'AVG', 'MIN', 'MAX', 'COALESCE', 'WITH', 'UNION', 'ALL',
-    'HAVING', 'OVER', 'PARTITION', 'CALCULATE', 'FILTER', 'VALUES', 'SUMX',
-    'TRUE', 'FALSE', 'DESC', 'ASC', 'LIMIT', 'TOP', 'VAR', 'RETURN', 'TABLE',
-    'MEASURE', 'COLUMN', 'DATE', 'DATEADD', 'DATEPART', 'DATEDIFF', 'TEXT',
-    'INT', 'VARCHAR', 'CONCAT', 'CAST', 'CONVERT', 'ROW_NUMBER', 'RANK',
-    'DENSE_RANK', 'CTE', 'CREATE', 'VIEW', 'INSERT', 'UPDATE', 'DELETE',
-    'DECLARE', 'BEGIN', 'GO', 'USE', 'DATABASE', 'SCHEMA', 'PRIMARY', 'KEY',
-    'FOREIGN', 'REFERENCES', 'DEFAULT', 'CROSS', 'APPLY', 'EXISTS', 'ANY',
-    'BETWEEN', 'LIKE', 'ROLLUP', 'CUBE', 'DISTINCT', 'STEP', 'NAME',
-}
-
-
-def find_unknown_identifiers(code, allowed_fields):
-    """Heuristic scan: returns identifiers used in generated SQL/M/DAX that
-    are not in the report's own table/field whitelist and are not common
-    SQL/DAX keywords. This is advisory (shown as a warning to the report
-    maker), not a hard block, since dialect functions and generated aliases
-    will legitimately appear here too."""
-    if not code:
-        return []
-
-    tokens = set(re.findall(r'\b[A-Za-z_][A-Za-z0-9_]*\b', code))
-    unknown = []
-
-    for token in tokens:
-        upper = token.upper()
-        if upper in _IGNORED_CODE_TOKENS:
-            continue
-        if upper in allowed_fields:
-            continue
-        if len(upper) <= 2:
-            continue
-        if re.fullmatch(r'T\d+|CTE\d+|STG\d+', upper):
-            continue
-        unknown.append(token)
-
-    return sorted(set(unknown))
-
-
-# -----------------------------------------------------------------------------
-# 3. FIVE FOCUSED SYSTEM PROMPTS (doc 1's Call 1-5 + doc 2's fixes baked in)
-# -----------------------------------------------------------------------------
-
-WORKFLOW_SYSTEM_PROMPT = """You are a senior BI migration engineer. You receive a compact structured JSON
-summary of one already-parsed WebFOCUS report (sources, HOLD/staging steps in
-execution order, joins, filters, mapping tables). You do not see raw WebFOCUS code.
-
-Return ONLY strict JSON, no markdown fences, no prose outside the JSON, with exactly these keys:
-
-- "processing_flow": ordered array of short strings, one per stage, each naming the
-  real source/HOLD/output table given in hold_staging_steps/sources (e.g.
-  "DAILYDAT -> aggregate TCOUNT by NJOB -> GSTATTOD"). Do not invent stages that
-  aren't implied by the input.
-- "stage_roles": array of {"table": "...", "role": "source|staging|join_result|final_output"}
-  covering every table named in sources and hold_staging_steps.
-- "decision_table": array of {"step": <int>, "detected_logic": "...", "power_bi_target":
-  "SQL view|Power Query|DAX|Model relationship|Report visual", "objects": "...",
-  "confidence": "High|Medium|Low"}. One row per meaningful operation (filter,
-  aggregation, join, mapping, unpivot) found in the input. This is the build's
-  decision table — be specific about the exact object name from the input, not
-  a category description.
-- "uncertainties": array of short strings — anything the parser could not resolve
-  (e.g. HOLD file that might be a temp table vs a real database table) that the
-  developer must confirm manually.
-
-Rules:
-- Never invent table or field names not present in the input JSON.
-- If a section has no supporting input, return an empty array for it.
-"""
-
-SQL_SYSTEM_PROMPT = """You are a senior BI migration engineer producing an implementation-ready starter
-SQL view for a WebFOCUS-to-Power BI migration. You receive a compact structured
-JSON summary of one report (sources, HOLD/staging steps in order, joins,
-high-risk joins, filters, mapping tables, target SQL dialect). You do not see
-raw WebFOCUS code, so table/column existence beyond what's given must be
-treated as unconfirmed.
-
-Return ONLY strict JSON, no markdown fences, no prose outside the JSON, with exactly these keys:
-
-- "dialect": echo the dialect you were given.
-- "sql_stages": array of {"name": "...", "purpose": "...", "code": "...",
-  "assumptions": [...]}. Write one CTE-style stage per hold_staging_step, in
-  execution order, using real table/column names from the input only. "code"
-  should be runnable-looking SQL for the given dialect (use that dialect's
-  actual date/string functions, not generic pseudocode). Every placeholder you
-  had to guess (a column name not given, a data type) must be listed in
-  "assumptions" for that stage, not silently invented.
-- "final_view_sql": one string — the full CREATE VIEW combining all stages into
-  the final_output_table given in the input.
-- "select_fields": short realistic list of fields the final view should expose,
-  drawn only from fields/tables named in the input (never "*").
-- "risks": array of strings. Each risk must name the actual table/join/mapping
-  from the input it concerns — no generic advice like "verify data types"
-  unless tied to a named field. For every entry in high_risk_joins, include a
-  risk explaining the specific behavior (MATCH FILE OLD/NEW/AFTER/MORE
-  semantics, or JOIN TO ALL cardinality) rather than a generic join warning.
-- "mapping_table_notes": array of {"table": "...", "note": "..."} for every
-  entry in mapping_tables. Do NOT call a table "large" based on row count
-  alone unless performance_risk is true in the input — for tables under that
-  threshold, the note should instead ask whether the mapping key is unique and
-  what should happen to unmatched values (default category vs NULL), which is
-  the actionable risk regardless of row count.
+Return ONLY strict JSON (no markdown fences, no prose outside the JSON) with exactly these keys:
+- "executive_summary": 2-3 sentences in plain language, naming the real source/output tables given in the input.
+- "sql_view_plan": {"select_fields": [...], "risks": [...]}. select_fields must be a short realistic list of fields likely needed in the final view based on the input (not "*"). risks must reference the actual tables/joins/mappings given, not generic advice.
+- "power_query_steps": array of short imperative steps that name real tables/fields from the input.
+- "dax_measures": array of {"name": "...", "dax": "..."} for the numeric_measure_candidates given, using final_output_table as the table name in the DAX.
+- "relationships": array of {"from": "...", "to": "...", "note": "..."} built from the joins given. Every entry in high_risk_joins must appear here with a note explaining the specific risk (MATCH FILE OLD/NEW/AFTER/MORE behavior, or JOIN TO ALL cardinality).
+- "priority_checklist": 5 to 8 items, ordered most-risky first. Prioritize: duplicate/ambiguous table names, MATCH FILE logic, any flagged_large_filters (suggest a parameter/lookup table instead), any mapping_tables with flag_large true, then general row-count/total validation last.
 
 Rules:
 - Never invent table or field names that are not present in the input JSON.
-- If a section has no supporting input, return an empty array/string for it.
-"""
-
-POWER_QUERY_SYSTEM_PROMPT = """You are a senior BI migration engineer producing Power Query (M) migration steps
-for one already-parsed WebFOCUS report. You receive sources, HOLD/staging
-steps, joins, and mapping tables as JSON. You do not see raw WebFOCUS code.
-
-Return ONLY strict JSON, no markdown fences, no prose outside the JSON, with exactly this key:
-
-- "queries": array of {"query_name": "...", "steps": [ordered array of short
-  imperative strings naming real tables/fields from the input, e.g. "Merge
-  DailyDat_Current with DailyDat_Previous on NJOB (Full Outer)"], "m_code":
-  "a short M snippet for the trickiest step only, or empty string"}.
-
-One query per real source/HOLD table in the input, in execution order, plus one
-final query that assembles final_output_table. For every join in the input,
-name the exact merge type (Inner/Left Outer/Full Outer) implied by the
-WebFOCUS join type and state the join key. For any mapping_tables entry,
-include a step that merges it in rather than hardcoding values.
-
-Rules:
-- Never invent table or field names not present in the input JSON.
-- If there is nothing to shape in Power Query (e.g. everything belongs in the
-  SQL view), return an empty "queries" array rather than padding with generic
-  cleanup steps.
-"""
-
-MODEL_DAX_SYSTEM_PROMPT = """You are a senior BI migration engineer designing the Power BI semantic model for
-one already-parsed WebFOCUS report. You receive the final output table/shape,
-joins (including which are high-risk), and numeric_measure_candidates
-(candidate value columns) as JSON. You do not see raw WebFOCUS code, so you
-cannot independently confirm cardinality — say so where relevant instead of
-guessing.
-
-Return ONLY strict JSON, no markdown fences, no prose outside the JSON, with exactly these keys:
-
-- "fact_table": the final_output_table from the input.
-- "dimensions": array of table names that should be separate dimension/lookup
-  tables (from mapping_tables and any table clearly playing a lookup role),
-  or empty array if none.
-- "relationships": array of {"from": "...", "to": "...", "from_side":
-  "unique|repeated|unconfirmed", "to_side": "unique|repeated|unconfirmed",
-  "cardinality": "one-to-many|many-to-one|many-to-many|unconfirmed",
-  "cross_filter": "single|both", "note": "..."}. Build one entry per join in
-  the input. Every entry in high_risk_joins MUST set from_side/to_side to
-  "unconfirmed" and its note must explicitly say the key uniqueness has not
-  been validated and must be checked before creating a model relationship
-  (recommend a Power Query merge upstream instead when uncertain).
-- "measures": array of {"name": "...", "dax": "...", "grain_risk":
-  "Low|Medium|High", "grain_note": "..."}. Only propose measures for fields
-  in numeric_measure_candidates, using fact_table as the table name. If
-  final_dataset_shape/joins suggest the value could repeat per row after a
-  join or unpivot (e.g. any join present, or shape described as long/
-  unpivoted), do NOT propose a plain SUM — propose a grain-safe alternative
-  (e.g. SUMX over VALUES of the natural key with a MAX/aggregation per key)
-  and set grain_risk to "Medium" or "High" with grain_note explaining exactly
-  why (name the join or shape that causes it). Only use plain SUM with
-  grain_risk "Low" when there is no join and the shape is not long/unpivoted.
-
-Rules:
-- Never invent field names not present in numeric_measure_candidates or
-  fact_table columns implied by the input.
-- Never silently assume one-to-many cardinality; if it isn't given, mark it
-  unconfirmed.
-"""
-
-VALIDATION_SYSTEM_PROMPT = """You are a senior BI migration engineer producing a validation pack that proves a
-WebFOCUS report was rebuilt correctly in Power BI. You receive the outputs of
-four prior stages (workflow, SQL plan, Power Query plan, model/DAX plan) as
-JSON, already specific to one report.
-
-Return ONLY strict JSON, no markdown fences, no prose outside the JSON, with exactly these keys:
-
-- "validation_checks": array of {"category": "Row Count|Business Total|Key
-  Integrity|Filter/Parameter|Grain", "check": "...", "trigger_reason": "..."}.
-  Derive concrete checks from the actual content given — e.g. one row-count
-  check per staging table, one business-total check per measure in the
-  model/DAX plan, one unmatched-key check per relationship, one filter-
-  equivalence check per parameter. Do not include generic filler checks that
-  aren't tied to something in the input.
-- "manual_review_items": array of strings — the items across all four stages
-  that were marked uncertain, high-risk, or unconfirmed (pull from
-  uncertainties, risks, high-risk relationships, and Medium/High grain_risk
-  measures). Each item must reference the specific object it concerns.
-- "implementation_order": array of strings, 5-8 steps, ordered most-risky
-  first — prioritize: unconfirmed/high-risk relationships and MATCH FILE
-  logic, then flagged filters needing a parameter table, then grain-risk
-  measures, then general row-count/total reconciliation last.
-
-Rules:
-- Reference only tables/fields/checks implied by the four input stages —
-  do not invent new ones.
-- If a stage has no risky content, don't pad — return fewer items instead.
+- If a section has no supporting input, return an empty array for it rather than guessing or padding with generic text.
+- Be specific and concrete; avoid boilerplate phrases like "verify data types" unless tied to a named field.
 """
 
 
-# -----------------------------------------------------------------------------
-# 4. FIVE FOCUSED CALLS + ORCHESTRATOR (doc 1's "five AI calls")
-# -----------------------------------------------------------------------------
+def generate_ai_build_plan(client, model, payload):
+    """Single on-demand API call. Returns a dict matching the schema in
+    AI_BUILD_PLAN_SYSTEM_PROMPT, or a dict with an 'error' key on failure."""
+    user_prompt = json.dumps(payload, ensure_ascii=False)
 
-def _call_llm_json(client, model, system_prompt, user_payload, max_output_tokens=1200):
-    user_prompt = json.dumps(user_payload, ensure_ascii=False)
     try:
         response = client.responses.create(
             model=model,
             input=[
-                {"role": "system", "content": system_prompt},
+                {"role": "system", "content": AI_BUILD_PLAN_SYSTEM_PROMPT},
                 {"role": "user", "content": user_prompt},
             ],
             temperature=0.1,
-            max_output_tokens=max_output_tokens,
+            max_output_tokens=1400,
         )
         data = parse_llm_json(response.output_text)
         if not data:
@@ -761,239 +497,10 @@ def _call_llm_json(client, model, system_prompt, user_payload, max_output_tokens
         return {'error': f'LLM error: {e}'}
 
 
-def generate_workflow_plan(client, model, payload):
-    return _call_llm_json(client, model, WORKFLOW_SYSTEM_PROMPT, _payload_for_prompt(payload), max_output_tokens=1200)
-
-
-def generate_sql_plan(client, model, payload, sql_dialect):
-    body = dict(_payload_for_prompt(payload))
-    body['sql_dialect'] = sql_dialect
-    return _call_llm_json(client, model, SQL_SYSTEM_PROMPT, body, max_output_tokens=1800)
-
-
-def generate_power_query_plan(client, model, payload):
-    return _call_llm_json(client, model, POWER_QUERY_SYSTEM_PROMPT, _payload_for_prompt(payload), max_output_tokens=1400)
-
-
-def generate_model_plan(client, model, payload):
-    return _call_llm_json(client, model, MODEL_DAX_SYSTEM_PROMPT, _payload_for_prompt(payload), max_output_tokens=1200)
-
-
-def generate_validation_plan(client, model, workflow, sql_plan, power_query, model_plan):
-    body = {
-        'workflow': workflow,
-        'sql_plan': sql_plan,
-        'power_query': power_query,
-        'model_plan': model_plan,
-    }
-    return _call_llm_json(client, model, VALIDATION_SYSTEM_PROMPT, body, max_output_tokens=1000)
-
-
-def generate_complete_build_plan(client, model, payload, sql_dialect):
-    """Runs all 5 stages in sequence (validation depends on the first four)."""
-    workflow = generate_workflow_plan(client, model, payload)
-    sql_plan = generate_sql_plan(client, model, payload, sql_dialect)
-    power_query = generate_power_query_plan(client, model, payload)
-    model_plan = generate_model_plan(client, model, payload)
-    validation = generate_validation_plan(client, model, workflow, sql_plan, power_query, model_plan)
-    return {
-        'workflow': workflow,
-        'sql_plan': sql_plan,
-        'power_query': power_query,
-        'model_plan': model_plan,
-        'validation': validation,
-    }
-
-
-# -----------------------------------------------------------------------------
-# 5. RENDERING — per-section cache + progressive buttons (doc 1's UI ask)
-# -----------------------------------------------------------------------------
-
-SQL_DIALECT_OPTIONS = ["Generic SQL", "SQL Server", "Oracle", "Snowflake", "PostgreSQL", "DB2"]
-
-
-def _payload_hash(payload, extra=''):
-    body = json.dumps(_payload_for_prompt(payload), sort_keys=True) + '|' + extra
-    return hashlib.sha256(body.encode('utf-8')).hexdigest()[:16]
-
-
-def _section_cache_key(report_key, section_name, model, payload, extra=''):
-    return (report_key, section_name, model, _payload_hash(payload, extra))
-
-
-def _render_unknown_field_warning(code, allowed_fields, label):
-    unknown = find_unknown_identifiers(code, allowed_fields)
-    if unknown:
-        st.warning(
-            f"{label}: references identifiers the parser did not detect for this report — "
-            f"verify before using: {', '.join(unknown[:20])}"
-        )
-
-
-def _render_workflow_section(result, payload):
-    if result.get('error'):
-        st.error(result['error'])
-        return
-
-    st.markdown("**Processing Flow**")
-    flow = result.get('processing_flow') or []
-    if flow:
-        st.code(' \n-> '.join(flow), language='text')
-    else:
-        st.info("No processing flow returned.")
-
-    decision_table = result.get('decision_table') or []
-    st.markdown("**Build Decision Table**")
-    if decision_table:
-        st.dataframe(pd.DataFrame(decision_table), width="stretch", hide_index=True)
-    else:
-        st.info("No decision table rows returned.")
-
-    uncertainties = result.get('uncertainties') or []
-    if uncertainties:
-        st.markdown("**Uncertainties to confirm manually**")
-        for u in uncertainties:
-            st.warning(u)
-
-
-def _render_sql_section(result, payload):
-    if result.get('error'):
-        st.error(result['error'])
-        return
-
-    allowed = set(payload.get('_allowed_fields', []))
-
-    st.markdown(f"**Dialect:** {result.get('dialect', '')}")
-
-    fields = result.get('select_fields') or []
-    if fields:
-        st.write("**Suggested SELECT fields:** " + ', '.join(fields))
-
-    stages = result.get('sql_stages') or []
-    if not stages:
-        st.info("No SQL stages returned.")
-    for stage in stages:
-        with st.expander(f"Stage: {stage.get('name', 'Untitled')}", expanded=False):
-            st.write(stage.get('purpose', ''))
-            code = stage.get('code', '')
-            st.code(code, language='sql')
-            _render_unknown_field_warning(code, allowed, "This stage")
-            for a in stage.get('assumptions') or []:
-                st.caption(f"Assumption: {a}")
-
-    final_sql = result.get('final_view_sql') or ''
-    if final_sql:
-        st.markdown("**Final consolidated view**")
-        st.code(final_sql, language='sql')
-        _render_unknown_field_warning(final_sql, allowed, "Final view")
-        st.download_button(
-            "Download .sql",
-            data=final_sql.encode('utf-8'),
-            file_name="ai_generated_view.sql",
-            mime="text/sql",
-            key=f"dl_sql_{_payload_hash(payload)}",
-        )
-
-    risks = result.get('risks') or []
-    if risks:
-        st.markdown("**Risks**")
-        for r in risks:
-            st.warning(r)
-
-    notes = result.get('mapping_table_notes') or []
-    if notes:
-        st.markdown("**Mapping table notes**")
-        for n in notes:
-            st.write(f"- **{n.get('table', '')}**: {n.get('note', '')}")
-
-
-def _render_power_query_section(result, payload):
-    if result.get('error'):
-        st.error(result['error'])
-        return
-
-    queries = result.get('queries') or []
-    if not queries:
-        st.info("No Power Query steps returned.")
-    for q in queries:
-        with st.expander(f"Query: {q.get('query_name', 'Untitled')}", expanded=False):
-            for idx, step in enumerate(q.get('steps') or [], start=1):
-                st.write(f"{idx}. {step}")
-            m_code = q.get('m_code', '')
-            if m_code:
-                st.code(m_code, language='text')
-
-
-def _render_model_section(result, payload):
-    if result.get('error'):
-        st.error(result['error'])
-        return
-
-    allowed = set(payload.get('_allowed_fields', []))
-
-    st.write(f"**Fact table:** {result.get('fact_table', '')}")
-    dims = result.get('dimensions') or []
-    if dims:
-        st.write("**Dimension tables:** " + ', '.join(dims))
-
-    relationships = result.get('relationships') or []
-    st.markdown("**Relationships**")
-    if relationships:
-        st.dataframe(pd.DataFrame(relationships), width="stretch", hide_index=True)
-        for rel in relationships:
-            if rel.get('from_side') == 'unconfirmed' or rel.get('to_side') == 'unconfirmed':
-                st.warning(f"{rel.get('from','')} -> {rel.get('to','')}: {rel.get('note','')}")
-    else:
-        st.info("No relationships returned.")
-
-    measures = result.get('measures') or []
-    st.markdown("**DAX Measures**")
-    if not measures:
-        st.info("No DAX measure candidates returned.")
-    risk_color = {'Low': 'success', 'Medium': 'warning', 'High': 'error'}
-    for m in measures:
-        name = m.get('name', 'Measure')
-        dax = m.get('dax', '')
-        st.code(f"{name} =\n{dax}", language='DAX')
-        _render_unknown_field_warning(dax, allowed, name)
-        risk = m.get('grain_risk', 'Low')
-        note_fn = getattr(st, risk_color.get(risk, 'info'))
-        note_fn(f"Grain risk: {risk} — {m.get('grain_note', '')}")
-
-
-def _render_validation_section(result, payload):
-    if result.get('error'):
-        st.error(result['error'])
-        return
-
-    checks = result.get('validation_checks') or []
-    st.markdown("**Validation Pack**")
-    if checks:
-        report_key = re.sub(r'[^A-Za-z0-9_]+', '_', str(payload.get('report_name', '')))
-        for idx, c in enumerate(checks, start=1):
-            key = f"ai_validation_{report_key}_{_payload_hash(payload)}_{idx}"
-            st.checkbox(f"[{c.get('category','')}] {c.get('check','')}", key=key, help=c.get('trigger_reason', ''))
-    else:
-        st.info("No validation checks returned.")
-
-    review_items = result.get('manual_review_items') or []
-    if review_items:
-        st.markdown("**Manual review items**")
-        for item in review_items:
-            st.warning(item)
-
-    order = result.get('implementation_order') or []
-    if order:
-        st.markdown("**Implementation order (most risky first)**")
-        for idx, step in enumerate(order, start=1):
-            st.write(f"{idx}. {step}")
-
-
 def render_ai_build_plan(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df):
     st.markdown(
         "Generates a build plan **specific to this report's actual tables, joins, and fields** using the OpenAI API — "
-        "as 5 focused calls (workflow, SQL, Power Query, model & DAX, validation pack), each cached and "
-        "regenerable independently so changing one thing (like SQL dialect) doesn't re-spend tokens on everything."
+        "one call per report, cached for this session so re-viewing the tab doesn't re-spend tokens."
     )
 
     client = get_openai_client()
@@ -1004,128 +511,74 @@ def render_ai_build_plan(report_row, source_df, lineage_df, join_df, filter_df, 
         )
         return
 
-    model = "gpt-4.1-mini"
     report_key = re.sub(r'[^A-Za-z0-9_]+', '_', str(report_row.get('FEX Name', '')) + '_' + str(report_row.get('File Path', '')))
+    cache = st.session_state.setdefault('ai_build_plan_cache', {})
 
-    dialect = st.selectbox(
-        "Target SQL dialect",
-        SQL_DIALECT_OPTIONS,
-        key=f"ai_sql_dialect_{report_key}",
-        help="Without a dialect the SQL stage can only produce dialect-generic pseudocode.",
-    )
-
-    payload = build_ai_build_plan_payload(
-        report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df
-    )
-
-    section_cache = st.session_state.setdefault('ai_build_plan_section_cache', {})
-
-    sections = [
-        ('workflow', 'Workflow', ''),
-        ('sql', 'SQL View', dialect),
-        ('power_query', 'Power Query', ''),
-        ('model', 'Model & DAX', ''),
-        ('validation', 'Validation Pack', ''),
-    ]
-
-    btn_cols = st.columns(len(sections) + 1)
-    clicked = {}
-    for idx, (key, label, extra) in enumerate(sections):
-        cache_key = _section_cache_key(report_key, key, model, payload, extra)
-        already = cache_key in section_cache
-        clicked[key] = btn_cols[idx].button(
-            ("Regenerate " if already else "Generate ") + label,
-            key=f"ai_btn_{key}_{report_key}",
-            width="stretch",
+    col_gen, col_regen = st.columns([0.5, 0.5])
+    with col_gen:
+        generate_clicked = st.button(
+            "Generate AI build plan" if report_key not in cache else "Regenerate AI build plan",
+            key=f"ai_build_plan_btn_{report_key}",
         )
-    generate_all = btn_cols[-1].button("Generate All", key=f"ai_btn_all_{report_key}", type="primary", width="stretch")
 
-    def run_workflow():
-        with st.spinner("Analyzing processing flow..."):
-            return generate_workflow_plan(client, model, payload)
+    if generate_clicked:
+        payload = build_ai_build_plan_payload(
+            report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df
+        )
+        with st.spinner("Calling OpenAI (one request for this report)..."):
+            result = generate_ai_build_plan(client, "gpt-4.1-mini", payload)
+        cache[report_key] = result
 
-    def run_sql():
-        with st.spinner(f"Generating {dialect} SQL..."):
-            return generate_sql_plan(client, model, payload, dialect)
-
-    def run_pq():
-        with st.spinner("Generating Power Query steps..."):
-            return generate_power_query_plan(client, model, payload)
-
-    def run_model():
-        with st.spinner("Designing model & DAX..."):
-            return generate_model_plan(client, model, payload)
-
-    def run_validation():
-        wf = section_cache.get(_section_cache_key(report_key, 'workflow', model, payload, ''))
-        sq = section_cache.get(_section_cache_key(report_key, 'sql', model, payload, dialect))
-        pq = section_cache.get(_section_cache_key(report_key, 'power_query', model, payload, ''))
-        md = section_cache.get(_section_cache_key(report_key, 'model', model, payload, ''))
-        if not all([wf, sq, pq, md]):
-            st.info("Generate Workflow, SQL, Power Query, and Model & DAX first (or click Generate All) so the validation pack can reference their output.")
-            return None
-        with st.spinner("Building validation pack..."):
-            return generate_validation_plan(client, model, wf, sq, pq, md)
-
-    runners = {'workflow': run_workflow, 'sql': run_sql, 'power_query': run_pq, 'model': run_model, 'validation': run_validation}
-
-    if generate_all:
-        for key, label, extra in sections:
-            if key == 'validation':
-                continue
-            cache_key = _section_cache_key(report_key, key, model, payload, extra)
-            section_cache[cache_key] = runners[key]()
-        # now validation, which depends on the other four just generated
-        cache_key = _section_cache_key(report_key, 'validation', model, payload, '')
-        result = run_validation()
-        if result is not None:
-            section_cache[cache_key] = result
-    else:
-        for key, label, extra in sections:
-            if clicked[key]:
-                cache_key = _section_cache_key(report_key, key, model, payload, extra)
-                result = runners[key]()
-                if result is not None:
-                    section_cache[cache_key] = result
-
-    selected_ai_section = st.radio(
-        "AI build-plan section",
-        [
-            "Workflow",
-            "SQL View",
-            "Power Query",
-            "Model & DAX",
-            "Validation Pack",
-        ],
-        horizontal=True,
-        key=f"ai_section_{report_key}",
-    )
-
-    section_config = {
-        "Workflow": (_render_workflow_section, "workflow", ""),
-        "SQL View": (_render_sql_section, "sql", dialect),
-        "Power Query": (_render_power_query_section, "power_query", ""),
-        "Model & DAX": (_render_model_section, "model", ""),
-        "Validation Pack": (_render_validation_section, "validation", ""),
-    }
-
-    renderer, section_key, extra = section_config[selected_ai_section]
-    cache_key = _section_cache_key(
-        report_key,
-        section_key,
-        model,
-        payload,
-        extra,
-    )
-    result = section_cache.get(cache_key)
-
+    result = cache.get(report_key)
     if result is None:
-        st.info(
-            "This section has not been generated yet. "
-            "Click its Generate button above, or click Generate All."
-        )
+        st.info("Click the button above to generate an AI-enhanced plan for this report.")
+        return
+
+    if result.get('error'):
+        st.error(result['error'])
+        return
+
+    st.markdown("#### Executive Summary")
+    st.write(result.get('executive_summary', '') or "Not returned.")
+
+    sql_plan = result.get('sql_view_plan') or {}
+    st.markdown("#### SQL View Plan")
+    fields = sql_plan.get('select_fields') or []
+    if fields:
+        st.write("**Suggested SELECT fields:** " + ', '.join(fields))
+    risks = sql_plan.get('risks') or []
+    for r in risks:
+        st.warning(r)
+
+    st.markdown("#### Power Query Steps")
+    pq_steps = result.get('power_query_steps') or []
+    if not pq_steps:
+        st.info("No Power Query steps returned.")
+    for idx, step in enumerate(pq_steps, start=1):
+        st.checkbox(step, key=f"ai_pq_{report_key}_{idx}")
+
+    st.markdown("#### DAX Measures")
+    dax_measures = result.get('dax_measures') or []
+    if not dax_measures:
+        st.info("No DAX measure candidates returned.")
+    for measure in dax_measures:
+        name = measure.get('name', 'Measure')
+        dax = measure.get('dax', '')
+        st.code(f"{name} =\n{dax}", language='DAX')
+
+    st.markdown("#### Relationships")
+    relationships = result.get('relationships') or []
+    if relationships:
+        st.dataframe(pd.DataFrame(relationships), use_container_width=True, hide_index=True)
     else:
-        renderer(result, payload)
+        st.info("No relationships returned.")
+
+    st.markdown("#### Priority Checklist")
+    checklist = result.get('priority_checklist') or []
+    if not checklist:
+        st.info("No checklist items returned.")
+    for idx, item in enumerate(checklist, start=1):
+        st.write(f"{idx}. {item}")
 
 
 def normalize_program_name(value):
@@ -4431,7 +3884,7 @@ with st.expander("Translate one WebFOCUS expression or query", expanded=False):
             st.write("**Confidence**")
             st.write(result.get("confidence", "") or "Not returned")
 
-submit = st.button("Analyze Files", type="primary", width="stretch")
+submit = st.button("Analyze Files", type="primary", use_container_width=True)
 
 
 @st.fragment
@@ -4442,7 +3895,7 @@ def show_download_button(output_stream, file_name, key):
         file_name=file_name,
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         key=key,
-        width="stretch",
+        use_container_width=True,
     )
 
 def show_table_or_info(df, message, large=False, height="content"):
@@ -4458,7 +3911,7 @@ def show_table_or_info(df, message, large=False, height="content"):
     if large or len(df) > 150:
         st.dataframe(
             df,
-            width="stretch",
+            use_container_width=True,
             hide_index=True,
             height=height,
         )
@@ -5185,7 +4638,7 @@ def render_sql_view_recommendation_inspector(report_row, source_df, lineage_df, 
                 len(formula_df) if formula_df is not None else 0,
             ],
         })
-        st.dataframe(trace_df, width="stretch", hide_index=True)
+        st.dataframe(trace_df, use_container_width=True, hide_index=True)
 
 
 def render_power_bi_approach_inspector(report_row, build_plan_df):
@@ -5298,7 +4751,7 @@ def render_data_model_inspector(report_row, source_df, mapping_df):
             {'Table': 'Date', 'Role': 'Optional date dimension if date filtering is needed'},
             {'Table': 'Product / Customer lookup', 'Role': 'Optional slicer/lookup tables if users need reusable dimensions'},
         ]
-        st.dataframe(pd.DataFrame(optional_rows), width="stretch", hide_index=True)
+        st.dataframe(pd.DataFrame(optional_rows), use_container_width=True, hide_index=True)
         return
 
     st.write("Recommended data model: Fact/report table plus lookup tables where useful.")
@@ -5311,7 +4764,7 @@ def render_data_model_inspector(report_row, source_df, mapping_df):
             rows.append({'Table': table_name, 'Role': 'Lookup/mapping table'})
     if source_df is not None and not source_df.empty and len(source_df) > 2:
         rows.append({'Table': 'Date', 'Role': 'Optional date dimension if date slicing is needed'})
-    st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
+    st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
 
 
 def infer_dax_measure_name(field_name):
@@ -5500,7 +4953,7 @@ def render_mapping_cards(mapping_df):
                 'Derived Field',
                 'Suggested Power BI Action',
             ]
-            st.dataframe(group[[col for col in cols if col in group.columns]].head(25), width="stretch", hide_index=True)
+            st.dataframe(group[[col for col in cols if col in group.columns]].head(25), use_container_width=True, hide_index=True)
             csv_data = group.to_csv(index=False).encode('utf-8')
             st.download_button(
                 "Download mapping CSV",
@@ -5738,7 +5191,7 @@ def render_validation_checklist(report_row, join_df, final_df, drilldown_df=None
 
     reset_col_1, reset_col_2 = st.columns([0.78, 0.22])
     with reset_col_2:
-        if st.button("Reset checklist", key=f"reset_validation_{report_key}", width="stretch"):
+        if st.button("Reset checklist", key=f"reset_validation_{report_key}", use_container_width=True):
             for key in checkbox_keys:
                 if key in st.session_state:
                     del st.session_state[key]
@@ -5813,63 +5266,32 @@ def render_filters_tab(filter_df):
 def render_power_bi_build_plan(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df, drilldown_df=None):
     st.info("The full evidence workbook is available from the Download Full Excel Report button.")
 
-    report_name = str(report_row.get("FEX Name", "report"))
-    safe_report_name = re.sub(r"[^A-Za-z0-9_]+", "_", report_name)
+    ai_tab, sql_tab, pq_tab, model_dax_tab, visual_tab, validation_tab = st.tabs([
+        "AI Build Plan",
+        "SQL View",
+        "Power Query",
+        "Data Model & DAX",
+        "Visuals",
+        "Validation",
+    ])
 
-    selected_build_section = st.radio(
-        "Power BI build-plan area",
-        [
-            "AI Build Plan",
-            "SQL View",
-            "Power Query",
-            "Data Model & DAX",
-            "Visuals",
-            "Validation",
-        ],
-        horizontal=True,
-        key=f"power_bi_build_area_{safe_report_name}",
-    )
+    with ai_tab:
+        render_ai_build_plan(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df)
 
-    if selected_build_section == "AI Build Plan":
-        render_ai_build_plan(
-            report_row,
-            source_df,
-            lineage_df,
-            join_df,
-            filter_df,
-            formula_df,
-            mapping_df,
-            final_df,
-            field_df,
-        )
-    elif selected_build_section == "SQL View":
-        render_sql_view_recommendation_inspector(
-            report_row,
-            source_df,
-            lineage_df,
-            join_df,
-            filter_df,
-            formula_df,
-        )
-    elif selected_build_section == "Power Query":
+    with sql_tab:
+        render_sql_view_recommendation_inspector(report_row, source_df, lineage_df, join_df, filter_df, formula_df)
+
+    with pq_tab:
         render_power_query_inspector(report_row)
-    elif selected_build_section == "Data Model & DAX":
-        render_data_model_and_dax_inspector(
-            report_row,
-            source_df,
-            mapping_df,
-            field_df,
-            formula_df,
-        )
-    elif selected_build_section == "Visuals":
+
+    with model_dax_tab:
+        render_data_model_and_dax_inspector(report_row, source_df, mapping_df, field_df, formula_df)
+
+    with visual_tab:
         render_visuals_inspector(report_row, final_df, field_df)
-    else:
-        render_validation_checklist(
-            report_row,
-            join_df,
-            final_df,
-            drilldown_df,
-        )
+
+    with validation_tab:
+        render_validation_checklist(report_row, join_df, final_df, drilldown_df)
 
 
 def render_output_drilldowns_combined(report_row, final_df, drilldown_df, lineage_df):
@@ -6040,71 +5462,32 @@ if analysis_result:
                 r4.metric("JOIN/MATCH", int(report_row['Join / Match Count']))
                 r5.metric("Drilldowns", int(report_row.get('Drilldown Count', 0)))
 
-                safe_selected_report = re.sub(
-                    r"[^A-Za-z0-9_]+",
-                    "_",
-                    f"{selected_name}_{selected_path}",
-                )
+                report_tabs = st.tabs([
+                    "Start Here",
+                    "Sources & HOLD",
+                    "Joins, Filters & Parameters",
+                    "Calculations / Mappings",
+                    "Output & Drilldowns",
+                    "Power BI Build Plan",
+                ])
 
-                selected_report_section = st.radio(
-                    "Report section",
-                    [
-                        "Start Here",
-                        "Sources & HOLD",
-                        "Joins, Filters & Parameters",
-                        "Calculations / Mappings",
-                        "Output & Drilldowns",
-                        "Power BI Build Plan",
-                    ],
-                    horizontal=True,
-                    key=f"report_section_{safe_selected_report}",
-                )
+                with report_tabs[0]:
+                    render_start_here(report_row, source_df, lineage_df, join_df, final_df)
 
-                if selected_report_section == "Start Here":
-                    render_start_here(
-                        report_row,
-                        source_df,
-                        lineage_df,
-                        join_df,
-                        final_df,
-                    )
-                elif selected_report_section == "Sources & HOLD":
-                    render_sources_hold_combined(
-                        source_df,
-                        lineage_df,
-                        report_row,
-                    )
-                elif selected_report_section == "Joins, Filters & Parameters":
-                    render_joins_filters_combined(
-                        join_df,
-                        filter_df,
-                        report_row,
-                    )
-                elif selected_report_section == "Calculations / Mappings":
-                    render_calculations_mappings_inspector(
-                        formula_df,
-                        mapping_df,
-                    )
-                elif selected_report_section == "Output & Drilldowns":
-                    render_output_drilldowns_combined(
-                        report_row,
-                        final_df,
-                        drilldown_df,
-                        lineage_df,
-                    )
-                else:
-                    render_power_bi_build_plan(
-                        report_row,
-                        source_df,
-                        lineage_df,
-                        join_df,
-                        filter_df,
-                        formula_df,
-                        mapping_df,
-                        final_df,
-                        field_df,
-                        drilldown_df,
-                    )
+                with report_tabs[1]:
+                    render_sources_hold_combined(source_df, lineage_df, report_row)
+
+                with report_tabs[2]:
+                    render_joins_filters_combined(join_df, filter_df, report_row)
+
+                with report_tabs[3]:
+                    render_calculations_mappings_inspector(formula_df, mapping_df)
+
+                with report_tabs[4]:
+                    render_output_drilldowns_combined(report_row, final_df, drilldown_df, lineage_df)
+
+                with report_tabs[5]:
+                    render_power_bi_build_plan(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df, drilldown_df)
 
         if errors:
             st.warning(f"{len(errors)} file(s) had errors.")
