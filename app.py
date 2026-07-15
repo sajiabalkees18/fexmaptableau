@@ -4247,6 +4247,37 @@ def show_table_or_info(df, message, large=False, height="content"):
         unsafe_allow_html=True,
     )
 
+def build_single_report_excel(report_row, field_df, formula_df, filter_df, join_df, source_df, lineage_df, mapping_df, final_df, drilldown_df, build_plan_df):
+    """Builds a small multi-sheet Excel workbook containing only the selected
+    report's data, so a user can download one report at a time instead of
+    the full combined workbook."""
+    output = BytesIO()
+
+    with pd.ExcelWriter(output, engine='openpyxl') as writer:
+        overview_df = pd.DataFrame([report_row]).astype(str)
+        overview_df.to_excel(writer, sheet_name='Overview', index=False)
+
+        sheets = [
+            ('Field Inventory', field_df),
+            ('Sources', source_df),
+            ('HOLD Lineage', lineage_df),
+            ('Formulas', formula_df),
+            ('Filters', filter_df),
+            ('Joins', join_df),
+            ('Mapping Tables', mapping_df),
+            ('Final Dataset', final_df),
+            ('Drilldowns', drilldown_df),
+            ('Build Plan', build_plan_df),
+        ]
+
+        for sheet_name, df in sheets:
+            if df is not None and not df.empty:
+                safe_df = df.astype(str)
+                safe_df.to_excel(writer, sheet_name=sheet_name[:31], index=False)
+
+    output.seek(0)
+    return output    
+
 def filter_report_df(df, fex_name, file_path):
     if df is None or df.empty:
         return pd.DataFrame()
@@ -5829,6 +5860,21 @@ if analysis_result:
                 r3.metric("Filters", int(report_row['Filter Count']))
                 r4.metric("JOIN/MATCH", int(report_row['Join / Match Count']))
                 r5.metric("Drilldowns", int(report_row.get('Drilldown Count', 0)))
+
+                single_report_excel = build_single_report_excel(
+                    report_row, field_df, formula_df, filter_df, join_df,
+                    source_df, lineage_df, mapping_df, final_df, drilldown_df, build_plan_df,
+                )
+                report_download_key = re.sub(r'[^A-Za-z0-9_]+', '_', f"{selected_name}_{selected_path}")
+                report_file_name = re.sub(r'[^A-Za-z0-9_.-]+', '_', Path(str(selected_name)).stem) + "_report.xlsx"
+                st.download_button(
+                    "Download This Report (Excel)",
+                    data=single_report_excel,
+                    file_name=report_file_name,
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    key=f"download_single_report_{report_download_key}",
+                    use_container_width=True,
+                )
 
                 report_tabs = st.tabs([
                     "Start Here",
