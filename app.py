@@ -120,6 +120,12 @@ VALIDATION_CHECKLIST_HEADERS = [
 ]
 VALIDATION_CHECKLIST_WIDTHS = [30, 26, 90, 36]
 
+TABLE_DB_MAPPING_HEADERS = [
+    'Unique Table from KashMap', 'Actual Database Table', 'Connection',
+    'MAS File', 'ACX File', 'Evidence / Notes',
+]
+TABLE_DB_MAPPING_WIDTHS = [40, 40, 20, 55, 55, 80]
+
 def _fill(bg):
     return PatternFill('solid', start_color=bg)
 
@@ -2736,7 +2742,199 @@ def write_join_match_sheet(ws, parsed_results):
                 _write_cell(ws, row, col, val, 'FFFFFF', '000000')
 
             row += 1
+def clean_value(value) -> str:
+    """Clean a value pulled from Excel or metadata text."""
+    if value is None:
+        return ""
 
+    text = str(value).strip()
+    text = text.strip('"').strip("'")
+    text = text.rstrip(",;")
+    text = text.rstrip("$")
+    return text.strip()
+
+
+def normalize_name(value) -> str:
+    """Normalize table/file names for MAS/ACX matching."""
+    text = clean_value(value).upper()
+    text = text.replace(".MAS", "").replace(".ACX", "")
+    return text
+
+
+def collect_metadata_from_zip(uploaded_zip):
+    """Reads .mas and .acx files from an uploaded ZIP, keyed by normalized
+    stem name. Returns two dicts: {normalized_name: (entry_name, text_content)}."""
+    mas_files = {}
+    acx_files = {}
+
+    uploaded_zip.seek(0)
+
+    with zipfile.ZipFile(uploaded_zip, 'r') as zf:
+        for name in zf.namelist():
+            if name.endswith('/'):
+                continue
+
+            suffix = Path(name).suffix.lower()
+            if suffix not in ('.mas', '.acx'):
+                continue
+
+            stem = normalize_name(Path(name).stem)
+
+            try:
+                content = zf.read(name).decode('utf-8', errors='replace')
+            except Exception:
+                content = ''
+
+            if suffix == '.mas':
+                if stem not in mas_files:
+                    mas_files[stem] = (name, content)
+            else:
+                if stem not in acx_files:
+                    acx_files[stem] = (name, content)
+
+    return mas_files, acx_files
+
+
+def find_best_metadata_match(unique_table, mas_files, acx_files):
+    """Find matching MAS/ACX entries for a KashMap unique table name."""
+    table_upper = normalize_name(unique_table)
+    table_short = re.split(r"[./]", table_upper)[-1]
+
+    mas_entry = None
+    acx_entry = None
+    match_parts = []
+
+    if table_upper in mas_files:
+        mas_entry = mas_files[table_upper]
+        match_parts.append("Exact MAS filename match")
+
+    if table_upper in acx_files:
+        acx_entry = acx_files[table_upper]
+        match_parts.append("Exact ACX filename match")
+
+    if not mas_entry and table_short in mas_files:
+        mas_entry = mas_files[table_short]
+        match_parts.append("Short MAS filename match")
+
+    if not acx_entry and table_short in acx_files:
+        acx_entry = acx_files[table_short]
+        match_parts.append("Short ACX filename match")
+
+    if not mas_entry:
+        for name, entry in mas_files.items():
+            if table_short == name or table_short in name or name in table_short:
+                mas_entry = entry
+                match_parts.append("Partial MAS filename match")
+                break
+
+    if not acx_entry:
+        for name, entry in acx_files.items():
+            if table_short == name or table_short in name or name in table_short:
+                acx_entry = entry
+                match_parts.append("Partial ACX filename match")
+                break
+
+    match_type = " + ".join(match_parts) if match_parts else "No metadata filename match"
+
+    return mas_entry, acx_entry, match_type
+
+
+def extract_acx_details_from_text(acx_text):
+    """Extract actual DB table and connection from ACX file text."""
+    details = {
+        "actual_db_tables": [],
+        "connection": "",
+        "segname": "",
+        "evidence": [],
+    }
+
+    if not acx_text:
+        return details
+
+    text_clean = acx_text.replace("\n", " ").replace("\r", " ")
+    actual_tables = []
+    evidence = []
+
+    seg_match = re.search(r"\bSEGNAME\s*=\s*([^,\s$]+)", text_clean, flags=re.IGNORECASE)
+    if seg_match:
+        segname = clean_value(seg_match.group(1))
+        details["segname"] = segname
+        evidence.append(f"SEGNAME={segname}")
+
+    table_matches = re.findall(r"\bTABLENAME\s*=\s*([^,\s$]+)", text_clean, flags=re.IGNORECASE)
+    for value in table_matches:
+        value = clean_value(value)
+        if value and value not in actual_tables:
+            actual_tables.append(value)
+            evidence.append(f"TABLENAME={value}")
+
+    if not actual_tables:
+        fallback_keys = [
+            "TABLE_NAME", "SQLTABLENAME", "SQL_TABLE", "DBMS_TABLE",
+            "OBJECT", "LOCATION", "DATASET", "DATASETNAME", "PHYSICAL_NAME",
+        ]
+        for key in fallback_keys:
+            pattern = rf"\b{re.escape(key)}\s*=\s*([^,\s$]+)"
+            matches = re.findall(pattern, text_clean, flags=re.IGNORECASE)
+            for value in matches:
+                value = clean_value(value)
+                if value and value.upper() not in {
+                    "FOCUS", "XFOCUS", "SQLMSS", "SQLORA", "DB2", "MYSQL", "POSTGRES",
+                }:
+                    if value not in actual_tables:
+                        actual_tables.append(value)
+                        evidence.append(f"{key}={value}")
+
+    conn_match = re.search(r"\bCONNECTION\s*=\s*([^,\s$]+)", text_clean, flags=re.IGNORECASE)
+    if conn_match:
+        connection = clean_value(conn_match.group(1))
+        details["connection"] = connection
+        evidence.append(f"CONNECTION={connection}")
+
+    details["actual_db_tables"] = actual_tables
+    details["evidence"] = evidence
+
+    return details
+
+
+def build_table_db_mapping(unique_tables, mas_files, acx_files):
+    """Match each KashMap unique table to actual DB tables via MAS/ACX metadata."""
+    rows = []
+    mapped_count = 0
+    needs_review_count = 0
+
+    for unique_table in sorted(unique_tables):
+        mas_entry, acx_entry, match_type = find_best_metadata_match(unique_table, mas_files, acx_files)
+
+        mas_name = mas_entry[0] if mas_entry else ''
+        acx_name = acx_entry[0] if acx_entry else ''
+        acx_text = acx_entry[1] if acx_entry else ''
+
+        acx_details = extract_acx_details_from_text(acx_text)
+        actual_db_tables = ', '.join(acx_details.get('actual_db_tables', []))
+        connection = acx_details.get('connection', '')
+        evidence = ' | '.join(acx_details.get('evidence', []))
+
+        if actual_db_tables:
+            notes = evidence if evidence else 'Found using TABLENAME in ACX'
+            mapped_count += 1
+        elif mas_entry or acx_entry:
+            notes = f"Metadata file found but actual database table not parsed. Match type: {match_type}"
+            needs_review_count += 1
+        else:
+            notes = 'No matching MAS/ACX metadata file found. Needs review.'
+            needs_review_count += 1
+
+        rows.append({
+            'Unique Table from KashMap': unique_table,
+            'Actual Database Table': actual_db_tables,
+            'Connection': connection,
+            'MAS File': mas_name,
+            'ACX File': acx_name,
+            'Evidence / Notes': notes,
+        })
+
+    return rows, mapped_count, needs_review_count
 
 def read_uploaded_fex(uploaded_file):
     return uploaded_file.read().decode('utf-8', errors='replace')
@@ -2966,7 +3164,7 @@ def detail_value_rows(parsed, folder, fex_name):
     return field_inventory_value_rows(parsed, folder, fex_name)
 
 
-def build_output_workbook_cloud_safe(fex_items, allowed_program_names, matched_pairs, llm_options=None):
+def build_output_workbook_cloud_safe(fex_items, allowed_program_names, matched_pairs, llm_options=None, mas_files=None, acx_files=None):
     errors = []
     total = len(fex_items)
 
@@ -3009,6 +3207,15 @@ def build_output_workbook_cloud_safe(fex_items, allowed_program_names, matched_p
     }
     total_tables = len(unique_tables)
 
+    table_db_mapping_rows = []
+    table_db_mapped_count = 0
+    table_db_needs_review_count = 0
+    if mas_files or acx_files:
+        status.text("Matching unique tables to MAS/ACX metadata...")
+        table_db_mapping_rows, table_db_mapped_count, table_db_needs_review_count = build_table_db_mapping(
+            unique_tables, mas_files or {}, acx_files or {}
+        )
+
     status.text("Pass 2 of 2: Creating low-memory Excel workbook...")
     wb = Workbook(write_only=True)
 
@@ -3020,6 +3227,7 @@ def build_output_workbook_cloud_safe(fex_items, allowed_program_names, matched_p
     ws_join = _setup_write_only_sheet(wb, 'Join Match', JOIN_MATCH_HEADERS, JOIN_MATCH_WIDTHS)
     ws_summary = _setup_write_only_sheet(wb, 'Final Summary', FINAL_SUMMARY_HEADERS, FINAL_SUMMARY_WIDTHS)
     ws_validation = _setup_write_only_sheet(wb, 'Validation Checklist', VALIDATION_CHECKLIST_HEADERS, VALIDATION_CHECKLIST_WIDTHS)
+    ws_table_db_mapping = _setup_write_only_sheet(wb, 'Table DB Mapping', TABLE_DB_MAPPING_HEADERS, TABLE_DB_MAPPING_WIDTHS)
 
     status.text("Writing Field Inventory sheet...")
     for idx, (folder, fex_name, parsed) in enumerate(parsed_results, start=1):
@@ -3118,6 +3326,17 @@ def build_output_workbook_cloud_safe(fex_items, allowed_program_names, matched_p
             ])
     progress.progress(0.95)
 
+    status.text("Writing Table DB Mapping sheet...")
+    for row in table_db_mapping_rows:
+        _append_row_values(ws_table_db_mapping, [
+            row['Unique Table from KashMap'],
+            row['Actual Database Table'],
+            row['Connection'],
+            row['MAS File'],
+            row['ACX File'],
+            row['Evidence / Notes'],
+        ])
+
     status.text("Writing Validation Checklist sheet...")
     validation_df = display_tables.get('validation', pd.DataFrame())
     if validation_df is not None and not validation_df.empty:
@@ -3166,25 +3385,31 @@ def build_output_workbook_cloud_safe(fex_items, allowed_program_names, matched_p
     progress.progress(1.0)
     status.text("Excel workbook ready.")
 
+    display_tables['table_db_mapping'] = pd.DataFrame(table_db_mapping_rows)
+
     return (
-        output,
-        errors,
-        dup_group_count,
-        unique_count,
-        unparsed_count,
-        migration_count,
-        total_tables,
-        counts,
-        display_tables,
-    )
+            output,
+            errors,
+            dup_group_count,
+            unique_count,
+            unparsed_count,
+            migration_count,
+            total_tables,
+            counts,
+            display_tables,
+            table_db_mapped_count,
+            table_db_needs_review_count,
+        )
 
 
-def build_output_workbook(fex_items, allowed_program_names, matched_pairs, llm_options=None):
+def build_output_workbook(fex_items, allowed_program_names, matched_pairs, llm_options=None, mas_files=None, acx_files=None):
     return build_output_workbook_cloud_safe(
         fex_items,
         allowed_program_names,
         matched_pairs,
         llm_options,
+        mas_files,
+        acx_files,
     )
 
 
@@ -3847,6 +4072,46 @@ with side_col:
             key="resource_analyzer_uploader",
         )
 
+    st.markdown("<div style='height: 10px;'></div>", unsafe_allow_html=True)
+
+    metadata_card = st.container(border=True)
+
+    with metadata_card:
+        title_col, badge_col = st.columns([0.78, 0.22])
+
+        with title_col:
+            st.markdown(
+                """
+                <div class="card-title">Metadata ZIP (.mas / .acx)</div>
+                <div class="card-subtitle">
+                    Optional. Upload a ZIP of your WebFOCUS metadata folders to map unique tables to actual database tables.
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+        with badge_col:
+            st.markdown(
+                '<div class="badge-optional">Optional</div>',
+                unsafe_allow_html=True,
+            )
+
+        metadata_zip_file = st.file_uploader(
+            "Upload metadata ZIP",
+            type=["zip"],
+            help="ZIP containing your extracted .mas and .acx metadata folders.",
+            key="metadata_zip_uploader",
+        )
+
+        if metadata_zip_file:
+            st.markdown(
+                f"""
+                <div class="file-count-box">
+                    Metadata ZIP uploaded · {metadata_zip_file.size / 1024:.1f} KB
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
     st.markdown("<div style='height: 10px;'></div>", unsafe_allow_html=True)
 
     output_card = st.container(border=True)
@@ -5405,6 +5670,13 @@ if submit:
                 for _, fex_name, _ in all_fex_items
             ]
 
+        mas_files_dict, acx_files_dict = {}, {}
+        if metadata_zip_file is not None:
+            try:
+                mas_files_dict, acx_files_dict = collect_metadata_from_zip(metadata_zip_file)
+            except Exception as e:
+                st.warning(f"Could not read Metadata ZIP: {e}")
+
         (
             output_stream,
             errors,
@@ -5415,11 +5687,15 @@ if submit:
             total_tables,
             duplicate_counts_map,
             display_tables,
+            table_db_mapped_count,
+            table_db_needs_review_count,
         ) = build_output_workbook(
             selected_fex_items,
             allowed_program_names,
             matched_pairs,
             llm_options,
+            mas_files_dict,
+            acx_files_dict,
         )
 
         fn = output_name if output_name.lower().endswith(".xlsx") else f"{output_name}.xlsx"
@@ -5438,6 +5714,8 @@ if submit:
             "ra_uploaded": ra_uploaded,
             "fn": fn,
             "llm_options": llm_options,
+            "table_db_mapped_count": table_db_mapped_count,
+            "table_db_needs_review_count": table_db_needs_review_count,
         }
 
     except Exception as e:
@@ -5575,6 +5853,26 @@ if analysis_result:
 
                 with report_tabs[5]:
                     render_power_bi_build_plan(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df, drilldown_df)
+
+        table_db_mapping_df = display_tables.get('table_db_mapping')
+        if table_db_mapping_df is not None and not table_db_mapping_df.empty:
+            st.markdown('<div class="section-label">Table → Database Mapping</div>', unsafe_allow_html=True)
+
+            m1, m2, m3 = st.columns(3)
+            m1.metric("Total Unique Tables", len(table_db_mapping_df))
+            m2.metric("Mapped", analysis_result.get("table_db_mapped_count", 0))
+            m3.metric("Needs Review", analysis_result.get("table_db_needs_review_count", 0))
+
+            show_table_or_info(table_db_mapping_df, "No table mapping rows found.", large=True)
+
+            mapping_csv = table_db_mapping_df.to_csv(index=False).encode('utf-8')
+            st.download_button(
+                "Download Table DB Mapping CSV",
+                data=mapping_csv,
+                file_name="table_db_mapping.csv",
+                mime="text/csv",
+                key="download_table_db_mapping",
+            )
 
         if errors:
             st.warning(f"{len(errors)} file(s) had errors.")
