@@ -5866,6 +5866,8 @@ if analysis_result:
             m2.metric("Mapped", analysis_result.get("table_db_mapped_count", 0))
             m3.metric("Needs Review", analysis_result.get("table_db_needs_review_count", 0))
 
+            show_table_or_info(table_db_mapping_df, "No table mapping rows found.", large=True)
+
             mapping_csv = table_db_mapping_df.to_csv(index=False).encode('utf-8')
             st.download_button(
                 "Download Table DB Mapping CSV",
@@ -5875,13 +5877,6 @@ if analysis_result:
                 key="download_table_db_mapping",
             )
 
-            display_rows_df = table_db_mapping_df.head(200)
-            if len(table_db_mapping_df) > 200:
-                st.info(f"{len(table_db_mapping_df)} rows — showing the first 200 below as an HTML table. Download the CSV above for the full list.")
-
-            mapping_html = display_rows_df.to_html(index=False, escape=True, classes="kash-table", border=0)
-            st.markdown(f'<div class="kash-table-wrap">{mapping_html}</div>', unsafe_allow_html=True)
-            
         if errors:
             st.warning(f"{len(errors)} file(s) had errors.")
 
