@@ -3385,8 +3385,11 @@ def build_output_workbook_cloud_safe(fex_items, allowed_program_names, matched_p
     progress.progress(1.0)
     status.text("Excel workbook ready.")
 
-    display_tables['table_db_mapping'] = pd.DataFrame(table_db_mapping_rows)
-
+    table_db_mapping_df = pd.DataFrame(table_db_mapping_rows)
+    if not table_db_mapping_df.empty:
+        table_db_mapping_df = table_db_mapping_df.astype(str).replace('nan', '')
+    display_tables['table_db_mapping'] = table_db_mapping_df
+    
     return (
             output,
             errors,
