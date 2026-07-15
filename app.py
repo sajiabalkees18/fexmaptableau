@@ -5837,6 +5837,7 @@ if analysis_result:
                     "Calculations / Mappings",
                     "Output & Drilldowns",
                     "Power BI Build Plan",
+                    "Table → Database Mapping",
                 ])
 
                 with report_tabs[0]:
@@ -5857,25 +5858,29 @@ if analysis_result:
                 with report_tabs[5]:
                     render_power_bi_build_plan(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df, drilldown_df)
 
-        table_db_mapping_df = display_tables.get('table_db_mapping')
-        if table_db_mapping_df is not None and not table_db_mapping_df.empty:
-            st.markdown('<div class="section-label">Table → Database Mapping</div>', unsafe_allow_html=True)
+                with report_tabs[6]:
+                    table_db_mapping_df = display_tables.get('table_db_mapping')
+                    if table_db_mapping_df is not None and not table_db_mapping_df.empty:
+                        st.caption("This table applies to all reports — it's the same regardless of which report is selected above.")
 
-            m1, m2, m3 = st.columns(3)
-            m1.metric("Total Unique Tables", len(table_db_mapping_df))
-            m2.metric("Mapped", analysis_result.get("table_db_mapped_count", 0))
-            m3.metric("Needs Review", analysis_result.get("table_db_needs_review_count", 0))
+                        m1, m2, m3 = st.columns(3)
+                        m1.metric("Total Unique Tables", len(table_db_mapping_df))
+                        m2.metric("Mapped", analysis_result.get("table_db_mapped_count", 0))
+                        m3.metric("Needs Review", analysis_result.get("table_db_needs_review_count", 0))
 
-            show_table_or_info(table_db_mapping_df, "No table mapping rows found.", large=True)
+                        show_table_or_info(table_db_mapping_df, "No table mapping rows found.", large=True)
 
-            mapping_csv = table_db_mapping_df.to_csv(index=False).encode('utf-8')
-            st.download_button(
-                "Download Table DB Mapping CSV",
-                data=mapping_csv,
-                file_name="table_db_mapping.csv",
-                mime="text/csv",
-                key="download_table_db_mapping",
-            )
+                        mapping_csv = table_db_mapping_df.to_csv(index=False).encode('utf-8')
+                        st.download_button(
+                            "Download Table DB Mapping CSV",
+                            data=mapping_csv,
+                            file_name="table_db_mapping.csv",
+                            mime="text/csv",
+                            key="download_table_db_mapping",
+                        )
+                    else:
+                        st.info("No Metadata ZIP (.mas/.acx) was uploaded, so no table-to-database mapping is available. Upload a Metadata ZIP and re-analyze to see this data.")    
+
 
         if errors:
             st.warning(f"{len(errors)} file(s) had errors.")
