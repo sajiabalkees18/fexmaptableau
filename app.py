@@ -3526,6 +3526,7 @@ st.markdown(
     margin-bottom: 16px;
 }
 
+
 .kash-table-wrap {
     border: 1px solid #D9DEE7;
     border-radius: 14px;
@@ -3535,6 +3536,38 @@ st.markdown(
     box-shadow: 0 8px 24px rgba(17, 24, 39, 0.08);
     background: #FFFFFF;
 }
+
+.diff-side-by-side {
+    width: 100%;
+    border-collapse: collapse;
+    font-family: 'Consolas', 'Menlo', monospace;
+    font-size: 0.82rem;
+    table-layout: fixed;
+}
+.diff-side-by-side th {
+    background: #1F2933;
+    color: #FFFFFF;
+    text-align: left;
+    padding: 8px 10px;
+    font-family: Arial, sans-serif;
+    font-size: 0.82rem;
+    position: sticky;
+    top: 0;
+}
+.diff-side-by-side td {
+    padding: 3px 10px;
+    vertical-align: top;
+    white-space: pre-wrap;
+    word-break: break-word;
+    border-bottom: 1px solid #EEF1F5;
+    width: 50%;
+}
+.diff-cell-removed { background: #FFEBEE; color: #B42318; }
+.diff-cell-added { background: #E8F5E9; color: #1B5E20; }
+.diff-cell-equal { background: #FFFFFF; color: #444B56; }
+.diff-cell-empty { background: #FAFAFA; }
+.diff-cell-collapsed { background: #F8FAFC; color: #94A3B8; font-style: italic; text-align: center; }
+
 
 .kash-table thead th {
     position: sticky;
@@ -4300,6 +4333,89 @@ def build_fex_diff_text(text_a, name_a, text_b, name_b):
     diff = difflib.unified_diff(lines_a, lines_b, fromfile=name_a, tofile=name_b, lineterm='')
     return '\n'.join(diff)
 
+def compute_diff_blocks(text_a, text_b, context=2):
+    lines_a = text_a.splitlines()
+    lines_b = text_b.splitlines()
+    sm = difflib.SequenceMatcher(None, lines_a, lines_b, autojunk=False)
+    blocks = []
+
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag == 'equal':
+            length = i2 - i1
+            if length <= context * 2:
+                blocks.append(('equal', lines_a[i1:i2], lines_b[j1:j2]))
+            else:
+                blocks.append(('equal', lines_a[i1:i1 + context], lines_b[j1:j1 + context]))
+                blocks.append(('collapsed', length - 2 * context, None))
+                blocks.append(('equal', lines_a[i2 - context:i2], lines_b[j2 - context:j2]))
+        else:
+            blocks.append((tag, lines_a[i1:i2], lines_b[j1:j2]))
+
+    return blocks
+
+
+def diff_summary_counts(blocks):
+    removed = 0
+    added = 0
+    changed = 0
+
+    for tag, a, b in blocks:
+        if tag == 'delete':
+            removed += len(a)
+        elif tag == 'insert':
+            added += len(b)
+        elif tag == 'replace':
+            changed += max(len(a), len(b))
+
+    return removed, added, changed
+
+
+def render_diff_blocks_html(blocks, name_a, name_b):
+    rows_html = []
+
+    for tag, a, b in blocks:
+        if tag == 'equal':
+            for line_a, line_b in zip(a, b):
+                rows_html.append(
+                    f'<tr><td class="diff-cell-equal">{escape(line_a)}</td>'
+                    f'<td class="diff-cell-equal">{escape(line_b)}</td></tr>'
+                )
+        elif tag == 'collapsed':
+            count = a
+            rows_html.append(
+                f'<tr><td class="diff-cell-collapsed" colspan="2">... {count} unchanged line(s) ...</td></tr>'
+            )
+        elif tag == 'delete':
+            for line_a in a:
+                rows_html.append(
+                    f'<tr><td class="diff-cell-removed">{escape(line_a)}</td>'
+                    f'<td class="diff-cell-empty"></td></tr>'
+                )
+        elif tag == 'insert':
+            for line_b in b:
+                rows_html.append(
+                    f'<tr><td class="diff-cell-empty"></td>'
+                    f'<td class="diff-cell-added">{escape(line_b)}</td></tr>'
+                )
+        elif tag == 'replace':
+            max_len = max(len(a), len(b))
+            for idx in range(max_len):
+                left = f'<td class="diff-cell-removed">{escape(a[idx])}</td>' if idx < len(a) else '<td class="diff-cell-empty"></td>'
+                right = f'<td class="diff-cell-added">{escape(b[idx])}</td>' if idx < len(b) else '<td class="diff-cell-empty"></td>'
+                rows_html.append(f'<tr>{left}{right}</tr>')
+
+    return f"""
+    <div class="kash-table-wrap" style="max-height: 520px;">
+        <table class="diff-side-by-side">
+            <thead>
+                <tr><th>{escape(name_a)}</th><th>{escape(name_b)}</th></tr>
+            </thead>
+            <tbody>
+                {''.join(rows_html)}
+            </tbody>
+        </table>
+    </div>
+    """
 
 def render_duplicate_code_diff(report_row, duplicate_df, overview_df, raw_fex_content, selected_name, selected_path):
     dup_type = str(report_row.get('Duplicate Type', '') or '')
@@ -4340,15 +4456,23 @@ def render_duplicate_code_diff(report_row, duplicate_df, overview_df, raw_fex_co
         st.success(f"'{selected_name}' and '{match_name}' are byte-for-byte identical.")
         return
 
-    diff_text = build_fex_diff_text(text_a, selected_name, text_b, match_name)
+    blocks = compute_diff_blocks(text_a, text_b, context=2)
+    removed, added, changed = diff_summary_counts(blocks)
 
-    if not diff_text.strip():
+    if removed == 0 and added == 0 and changed == 0:
         st.success(f"'{selected_name}' and '{match_name}' have no line-level differences.")
         return
 
-    st.caption("Lines starting with `-` are only in the currently selected report; lines starting with `+` are only in the compared file.")
-    st.code(diff_text, language='diff')    
+    c1, c2, c3 = st.columns(3)
+    c1.metric(f"Only in {selected_name}", removed)
+    c2.metric(f"Only in {match_name}", added)
+    c3.metric("Changed line pairs", changed)
 
+    st.caption("🔴 Red = only in the currently selected report. 🟢 Green = only in the compared file. White = identical in both.")
+
+    diff_html = render_diff_blocks_html(blocks, selected_name, match_name)
+    st.markdown(diff_html, unsafe_allow_html=True)
+    
 def build_single_report_excel(report_row, field_df, formula_df, filter_df, join_df, source_df, lineage_df, mapping_df, final_df, drilldown_df, build_plan_df):
     """Builds a small multi-sheet Excel workbook containing only the selected
     report's data, so a user can download one report at a time instead of
@@ -6005,7 +6129,7 @@ if analysis_result:
                         selected_name,
                         selected_path,
                     )
-                    
+
                 with report_tabs[1]:
                     render_sources_hold_combined(source_df, lineage_df, report_row)
 
