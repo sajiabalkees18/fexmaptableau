@@ -3554,20 +3554,31 @@ st.markdown(
     position: sticky;
     top: 0;
 }
+.diff-side-by-side th.diff-linenum-header {
+    width: 48px;
+}
 .diff-side-by-side td {
     padding: 3px 10px;
     vertical-align: top;
     white-space: pre-wrap;
     word-break: break-word;
     border-bottom: 1px solid #EEF1F5;
-    width: 50%;
+}
+.diff-side-by-side td.diff-linenum {
+    width: 48px;
+    text-align: right;
+    color: #94A3B8;
+    background: #FAFBFC;
+    user-select: none;
+    padding-right: 8px;
+    border-right: 1px solid #EEF1F5;
+    white-space: nowrap;
 }
 .diff-cell-removed { background: #FFEBEE; color: #B42318; }
 .diff-cell-added { background: #E8F5E9; color: #1B5E20; }
 .diff-cell-equal { background: #FFFFFF; color: #444B56; }
 .diff-cell-empty { background: #FAFAFA; }
 .diff-cell-collapsed { background: #F8FAFC; color: #94A3B8; font-style: italic; text-align: center; }
-
 
 .kash-table thead th {
     position: sticky;
@@ -4339,17 +4350,21 @@ def compute_diff_blocks(text_a, text_b, context=2):
     sm = difflib.SequenceMatcher(None, lines_a, lines_b, autojunk=False)
     blocks = []
 
+    def numbered(lines, start_idx):
+        # start_idx is 0-based index into the source list; line numbers shown are 1-based.
+        return [(start_idx + offset + 1, line) for offset, line in enumerate(lines)]
+
     for tag, i1, i2, j1, j2 in sm.get_opcodes():
         if tag == 'equal':
             length = i2 - i1
             if length <= context * 2:
-                blocks.append(('equal', lines_a[i1:i2], lines_b[j1:j2]))
+                blocks.append(('equal', numbered(lines_a[i1:i2], i1), numbered(lines_b[j1:j2], j1)))
             else:
-                blocks.append(('equal', lines_a[i1:i1 + context], lines_b[j1:j1 + context]))
+                blocks.append(('equal', numbered(lines_a[i1:i1 + context], i1), numbered(lines_b[j1:j1 + context], j1)))
                 blocks.append(('collapsed', length - 2 * context, None))
-                blocks.append(('equal', lines_a[i2 - context:i2], lines_b[j2 - context:j2]))
+                blocks.append(('equal', numbered(lines_a[i2 - context:i2], i2 - context), numbered(lines_b[j2 - context:j2], j2 - context)))
         else:
-            blocks.append((tag, lines_a[i1:i2], lines_b[j1:j2]))
+            blocks.append((tag, numbered(lines_a[i1:i2], i1), numbered(lines_b[j1:j2], j1)))
 
     return blocks
 
@@ -4375,40 +4390,67 @@ def render_diff_blocks_html(blocks, name_a, name_b):
 
     for tag, a, b in blocks:
         if tag == 'equal':
-            for line_a, line_b in zip(a, b):
+            for (num_a, line_a), (num_b, line_b) in zip(a, b):
                 rows_html.append(
-                    f'<tr><td class="diff-cell-equal">{escape(line_a)}</td>'
-                    f'<td class="diff-cell-equal">{escape(line_b)}</td></tr>'
+                    f'<tr>'
+                    f'<td class="diff-linenum">{num_a}</td>'
+                    f'<td class="diff-cell-equal">{escape(line_a)}</td>'
+                    f'<td class="diff-linenum">{num_b}</td>'
+                    f'<td class="diff-cell-equal">{escape(line_b)}</td>'
+                    f'</tr>'
                 )
         elif tag == 'collapsed':
             count = a
             rows_html.append(
-                f'<tr><td class="diff-cell-collapsed" colspan="2">... {count} unchanged line(s) ...</td></tr>'
+                f'<tr><td class="diff-cell-collapsed" colspan="4">... {count} unchanged line(s) ...</td></tr>'
             )
         elif tag == 'delete':
-            for line_a in a:
+            for num_a, line_a in a:
                 rows_html.append(
-                    f'<tr><td class="diff-cell-removed">{escape(line_a)}</td>'
-                    f'<td class="diff-cell-empty"></td></tr>'
+                    f'<tr>'
+                    f'<td class="diff-linenum">{num_a}</td>'
+                    f'<td class="diff-cell-removed">{escape(line_a)}</td>'
+                    f'<td class="diff-linenum"></td>'
+                    f'<td class="diff-cell-empty"></td>'
+                    f'</tr>'
                 )
         elif tag == 'insert':
-            for line_b in b:
+            for num_b, line_b in b:
                 rows_html.append(
-                    f'<tr><td class="diff-cell-empty"></td>'
-                    f'<td class="diff-cell-added">{escape(line_b)}</td></tr>'
+                    f'<tr>'
+                    f'<td class="diff-linenum"></td>'
+                    f'<td class="diff-cell-empty"></td>'
+                    f'<td class="diff-linenum">{num_b}</td>'
+                    f'<td class="diff-cell-added">{escape(line_b)}</td>'
+                    f'</tr>'
                 )
         elif tag == 'replace':
             max_len = max(len(a), len(b))
             for idx in range(max_len):
-                left = f'<td class="diff-cell-removed">{escape(a[idx])}</td>' if idx < len(a) else '<td class="diff-cell-empty"></td>'
-                right = f'<td class="diff-cell-added">{escape(b[idx])}</td>' if idx < len(b) else '<td class="diff-cell-empty"></td>'
+                if idx < len(a):
+                    num_a, line_a = a[idx]
+                    left = f'<td class="diff-linenum">{num_a}</td><td class="diff-cell-removed">{escape(line_a)}</td>'
+                else:
+                    left = '<td class="diff-linenum"></td><td class="diff-cell-empty"></td>'
+
+                if idx < len(b):
+                    num_b, line_b = b[idx]
+                    right = f'<td class="diff-linenum">{num_b}</td><td class="diff-cell-added">{escape(line_b)}</td>'
+                else:
+                    right = '<td class="diff-linenum"></td><td class="diff-cell-empty"></td>'
+
                 rows_html.append(f'<tr>{left}{right}</tr>')
 
     return f"""
     <div class="kash-table-wrap" style="max-height: 520px;">
         <table class="diff-side-by-side">
             <thead>
-                <tr><th>{escape(name_a)}</th><th>{escape(name_b)}</th></tr>
+                <tr>
+                    <th class="diff-linenum-header">#</th>
+                    <th>{escape(name_a)}</th>
+                    <th class="diff-linenum-header">#</th>
+                    <th>{escape(name_b)}</th>
+                </tr>
             </thead>
             <tbody>
                 {''.join(rows_html)}
