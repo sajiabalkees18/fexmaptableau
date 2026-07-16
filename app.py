@@ -6,6 +6,7 @@ from html import escape
 from pathlib import Path
 from collections import Counter, defaultdict
 
+import difflib
 import pandas as pd
 import streamlit as st
 try:
@@ -4247,6 +4248,107 @@ def show_table_or_info(df, message, large=False, height="content"):
         unsafe_allow_html=True,
     )
 
+
+
+def find_duplicate_match_options(duplicate_df, overview_df, selected_name, selected_path):
+    """Returns a list of (display_label, match_name, match_path) tuples for
+    files that were flagged as exact/near duplicates of the selected report."""
+    if duplicate_df is None or duplicate_df.empty:
+        return []
+
+    row_matches = duplicate_df[
+        (duplicate_df['FEX Name'] == selected_name)
+        & (duplicate_df['File Path'] == selected_path)
+    ]
+    if row_matches.empty:
+        return []
+
+    matched_names_raw = str(row_matches.iloc[0].get('Matched With', '') or '')
+    matched_names = [n.strip() for n in matched_names_raw.split(',') if n.strip()]
+
+    options = []
+    for matched_name in matched_names:
+        candidates = overview_df[overview_df['FEX Name'] == matched_name]
+        for _, cand_row in candidates.iterrows():
+            cand_path = cand_row['File Path']
+            if matched_name == selected_name and cand_path == selected_path:
+                continue
+            label = f"{matched_name} | {cand_path}"
+            options.append((label, matched_name, cand_path))
+
+    seen = set()
+    deduped = []
+    for label, name, path in options:
+        key = (name, path)
+        if key not in seen:
+            seen.add(key)
+            deduped.append((label, name, path))
+
+    return deduped
+
+
+def get_raw_fex_text(raw_fex_content, folder, fex_name):
+    if not raw_fex_content:
+        return ''
+    return raw_fex_content.get((folder, fex_name), '')
+
+
+def build_fex_diff_text(text_a, name_a, text_b, name_b):
+    lines_a = text_a.splitlines(keepends=True)
+    lines_b = text_b.splitlines(keepends=True)
+
+    diff = difflib.unified_diff(lines_a, lines_b, fromfile=name_a, tofile=name_b, lineterm='')
+    return '\n'.join(diff)
+
+
+def render_duplicate_code_diff(report_row, duplicate_df, overview_df, raw_fex_content, selected_name, selected_path):
+    dup_type = str(report_row.get('Duplicate Type', '') or '')
+
+    if dup_type not in {'Exact Duplicate', 'Near Duplicate'}:
+        return
+
+    st.markdown("---")
+    st.subheader("Compare Code With Matched Duplicate")
+
+    match_options = find_duplicate_match_options(duplicate_df, overview_df, selected_name, selected_path)
+
+    if not match_options:
+        st.info("This report is flagged as a duplicate, but no comparable matched file could be located.")
+        return
+
+    labels = [label for label, _, _ in match_options]
+    chosen_label = st.selectbox(
+        "Compare against",
+        labels,
+        key=f"dup_compare_choice_{re.sub(r'[^A-Za-z0-9_]+', '_', selected_name + selected_path)}",
+    )
+
+    chosen = next((m for m in match_options if m[0] == chosen_label), None)
+    if not chosen:
+        return
+
+    _, match_name, match_path = chosen
+
+    text_a = get_raw_fex_text(raw_fex_content, selected_path, selected_name)
+    text_b = get_raw_fex_text(raw_fex_content, match_path, match_name)
+
+    if not text_a or not text_b:
+        st.warning("Raw FEX text for one or both files is not available for comparison. Re-run analysis if this file was uploaded in a prior session.")
+        return
+
+    if text_a == text_b:
+        st.success(f"'{selected_name}' and '{match_name}' are byte-for-byte identical.")
+        return
+
+    diff_text = build_fex_diff_text(text_a, selected_name, text_b, match_name)
+
+    if not diff_text.strip():
+        st.success(f"'{selected_name}' and '{match_name}' have no line-level differences.")
+        return
+
+    st.caption("Lines starting with `-` are only in the currently selected report; lines starting with `+` are only in the compared file.")
+    st.code(diff_text, language='diff')    
+
 def build_single_report_excel(report_row, field_df, formula_df, filter_df, join_df, source_df, lineage_df, mapping_df, final_df, drilldown_df, build_plan_df):
     """Builds a small multi-sheet Excel workbook containing only the selected
     report's data, so a user can download one report at a time instead of
@@ -5704,8 +5806,14 @@ if submit:
                 for _, fex_name, _ in all_fex_items
             ]
 
+        raw_fex_content = {
+            (folder, fex_name): content
+            for folder, fex_name, content in selected_fex_items
+        }
+
         mas_files_dict, acx_files_dict = {}, {}
         if metadata_zip_file is not None:
+
             try:
                 mas_files_dict, acx_files_dict = collect_metadata_from_zip(metadata_zip_file)
             except Exception as e:
@@ -5750,6 +5858,7 @@ if submit:
             "llm_options": llm_options,
             "table_db_mapped_count": table_db_mapped_count,
             "table_db_needs_review_count": table_db_needs_review_count,
+            "raw_fex_content": raw_fex_content,
         }
 
     except Exception as e:
@@ -5888,7 +5997,15 @@ if analysis_result:
 
                 with report_tabs[0]:
                     render_start_here(report_row, source_df, lineage_df, join_df, final_df)
-
+                    render_duplicate_code_diff(
+                        report_row,
+                        display_tables['duplicates'],
+                        overview_df,
+                        analysis_result.get('raw_fex_content', {}),
+                        selected_name,
+                        selected_path,
+                    )
+                    
                 with report_tabs[1]:
                     render_sources_hold_combined(source_df, lineage_df, report_row)
 
