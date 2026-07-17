@@ -3440,6 +3440,46 @@ st.markdown(
         --kash-muted: color-mix(in srgb, var(--text-color, #1F2933) 55%, transparent);
     }
 
+    @media (prefers-color-scheme: dark) {
+        :root {
+            --kash-bg: #0E1117;
+            --kash-section: #161B22;
+            --kash-card: #1A1F27;
+            --kash-navy: #E5E7EB;
+            --kash-deep: #F1F5F9;
+            --kash-blue-soft: #1E293B;
+            --kash-orange-soft: #2A1D16;
+            --kash-border: #2D333B;
+            --kash-muted: #9CA3AF;
+        }
+    }
+
+    div[data-testid="stExpander"] {
+        background: var(--kash-card) !important;
+        border-color: var(--kash-border) !important;
+    }
+
+    div[data-testid="stExpander"] p,
+    div[data-testid="stExpander"] li,
+    div[data-testid="stExpander"] span,
+    div[data-testid="stExpander"] div {
+        color: var(--kash-navy) !important;
+    }
+
+    .upload-card, .upload-card-small,
+    .wizard-card, .workspace-card,
+    .report-header, .kpi-strip,
+    div[data-testid="stMetric"] {
+        background: var(--kash-card) !important;
+        border-color: var(--kash-border) !important;
+    }
+
+    .upload-card p, .upload-card-small p,
+    .upload-card span, .upload-card-small span,
+    .wizard-card p, .workspace-card p {
+        color: var(--kash-navy) !important;
+    }
+
     
     .stApp {
         background: var(--kash-bg);
