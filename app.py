@@ -3439,6 +3439,102 @@ st.markdown(
         --kash-border: #E5E7EB;
         --kash-muted: #6B7280;
     }
+
+    [data-theme="dark"] {
+        --kash-bg: #0E1117;
+        --kash-section: #161B22;
+        --kash-card: #1A1F27;
+        --kash-navy: #E5E7EB;
+        --kash-deep: #F1F5F9;
+        --kash-blue: #60A5FA;
+        --kash-blue-soft: #1E293B;
+        --kash-gold: #FF7A45;
+        --kash-green: #4ADE80;
+        --kash-orange: #FF7A45;
+        --kash-orange-dark: #FF9466;
+        --kash-orange-soft: #2A1D16;
+        --kash-red: #F87171;
+        --kash-border: #2D333B;
+        --kash-muted: #9CA3AF;
+    }
+
+    [data-theme="dark"] .upload-card,
+    [data-theme="dark"] .upload-card-small,
+    [data-theme="dark"] .metadata-card,
+    [data-theme="dark"] div[data-testid="stMetric"],
+    [data-theme="dark"] .wizard-card,
+    [data-theme="dark"] .workspace-card,
+    [data-theme="dark"] .report-header,
+    [data-theme="dark"] .kpi-strip,
+    [data-theme="dark"] div[data-testid="stExpander"],
+    [data-theme="dark"] div[data-testid="stDataFrame"],
+    [data-theme="dark"] div[data-testid="stTable"],
+    [data-theme="dark"] .kash-table-wrap {
+        background: var(--kash-card) !important;
+        border-color: var(--kash-border) !important;
+    }
+
+    [data-theme="dark"] .kash-table tbody tr:nth-child(even) {
+        background: #20262E;
+    }
+
+    [data-theme="dark"] .kash-table tbody tr:hover {
+        background: #2A2118;
+    }
+
+    [data-theme="dark"] .kash-table tbody td {
+        color: #E5E7EB;
+        border-bottom-color: #2D333B;
+        border-right-color: #2D333B;
+    }
+
+    [data-theme="dark"] .kash-table td:first-child {
+        color: #F1F5F9;
+    }
+
+    [data-theme="dark"] .file-count-box {
+        background: #1A1F27 !important;
+        border-color: #2D333B !important;
+        color: #D1D5DB !important;
+    }
+
+    [data-theme="dark"] .badge-optional {
+        background: #1F2937 !important;
+        color: #D1D5DB !important;
+        border-color: #374151 !important;
+    }
+
+    [data-theme="dark"] .badge-required {
+        background: #3B1D1A !important;
+        color: #FCA5A5 !important;
+        border-color: #5B2A26 !important;
+    }
+
+    [data-theme="dark"] .kash-hero {
+        background: linear-gradient(135deg, #1A1512 0%, #14100D 58%, #1F1310 100%) !important;
+        border-color: #3A241A !important;
+    }
+
+    [data-theme="dark"] .kash-title-kash {
+        color: #F1F5F9 !important;
+    }
+
+    [data-theme="dark"] .kash-subtitle {
+        color: #E5E7EB !important;
+    }
+
+    [data-theme="dark"] .step-title,
+    [data-theme="dark"] .report-title,
+    [data-theme="dark"] .card-title,
+    [data-theme="dark"] .wizard-card h3 {
+        color: #F1F5F9 !important;
+    }
+
+    [data-theme="dark"] .wizard-card p,
+    [data-theme="dark"] .card-subtitle,
+    [data-theme="dark"] .report-meta {
+        color: #CBD5E1 !important;
+    }
     .stApp {
         background: var(--kash-bg);
     }
