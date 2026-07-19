@@ -3443,7 +3443,7 @@ st.markdown(
 .upload-card, .upload-card-small,
 .wizard-card, .workspace-card,
 .report-header, .kpi-strip {
-    background: var(--kash-card) !important;
+    background: rgba(127, 127, 127, 0.08) !important;
     border-color: var(--kash-border) !important;
 }
 
@@ -3453,9 +3453,7 @@ st.markdown(
     color: var(--kash-navy) !important;
 }
 
-.stApp {
-    background: var(--kash-bg);
-}
+
 .main .block-container {
     padding-top: 1.4rem;
     padding-bottom: 3rem;
@@ -3523,7 +3521,7 @@ st.markdown(
 }
 
 .upload-card {
-    background: var(--kash-card);
+    background: rgba(127, 127, 127, 0.08);
     border: 1px solid var(--kash-border);
     border-radius: 16px;
     padding: 20px 22px;
@@ -3532,7 +3530,7 @@ st.markdown(
 }
 
 .upload-card-small {
-    background: var(--kash-card);
+    background: rgba(127, 127, 127, 0.08);
     border: 1px solid var(--kash-border);
     border-radius: 16px;
     padding: 18px 20px;
@@ -3547,8 +3545,8 @@ st.markdown(
     max-height: 640px;
     margin: 14px 0 22px 0;
     box-shadow: 0 8px 24px rgba(17, 24, 39, 0.08);
-    background: var(--kash-card);
-}
+    background: rgba(127, 127, 127, 0.08);
+    }
 
 .diff-side-by-side {
     width: 100%;
@@ -3756,12 +3754,7 @@ div[data-testid="stDataFrame"] {
     line-height: 1.45;
     margin: 4px 0 10px 0;
 }
-div[data-testid="stExpander"] {
-    border: 1px solid var(--kash-border);
-    border-radius: 8px;
-    background: var(--kash-card);
-    box-shadow: none;
-}
+
 div[data-testid="stExpander"]:hover {
     border-left: 4px solid var(--kash-orange);
 }
