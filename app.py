@@ -3441,7 +3441,7 @@ st.markdown(
 }
 
 .upload-card, .upload-card-small,
-.workspace-card,
+.wizard-card, .workspace-card,
 .report-header, .kpi-strip {
     background: rgba(127, 127, 127, 0.08) !important;
     border-color: var(--kash-border) !important;
@@ -3621,10 +3621,269 @@ st.markdown(
     border-right: none;
 }
 
-.kash-table tbody
+.kash-table tbody tr:nth-child(even) {
+    background: rgba(127, 127, 127, 0.06);
+}
+
+.kash-table tbody tr:hover {
+    background: rgba(255, 90, 31, 0.12);
+}
+
+.kash-table tbody tr:last-child td {
+    border-bottom: none;
+}
+
+.kash-table td:first-child {
+    font-weight: 700;
+}
+
+div[data-testid="stDataFrame"] {
+    border: 1px solid var(--kash-border);
+    border-radius: 14px;
+    overflow: hidden;
+    box-shadow: 0 4px 14px rgba(16, 24, 40, 0.06);
+    margin: 14px 0 22px 0;
+}
+
+.card-title {
+    font-size: 1rem;
+    font-weight: 800;
+    margin-bottom: 6px;
+}
+
+.card-subtitle {
+    font-size: 0.86rem;
+    opacity: 0.7;
+    margin-bottom: 14px;
+}
+
+.badge-required {
+    width: fit-content;
+    margin-left: auto;
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: #B42318;
+    background: #FFF1F0;
+    border: 1px solid #FFE1DF;
+    border-radius: 999px;
+    padding: 6px 10px;
+    text-align: center;
+}
+
+.badge-optional {
+    width: fit-content;
+    margin-left: auto;
+    font-size: 0.72rem;
+    font-weight: 700;
+    opacity: 0.75;
+    background: rgba(127, 127, 127, 0.12);
+    border: 1px solid var(--kash-border);
+    border-radius: 999px;
+    padding: 6px 10px;
+    text-align: center;
+}
+
+.file-count-box {
+    background: rgba(127, 127, 127, 0.08);
+    border: 1px solid var(--kash-border);
+    border-radius: 12px;
+    padding: 10px 12px;
+    margin-top: 10px;
+    font-size: 0.88rem;
+    font-weight: 600;
+}
+
+.card-title-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 4px;
+}
+
+.file-list-preview {
+    margin-top: 10px;
+    display: grid;
+    gap: 8px;
+}
+
+.file-row-preview {
+    background: rgba(127, 127, 127, 0.08);
+    border: 1px solid var(--kash-border);
+    border-radius: 10px;
+    padding: 8px 10px;
+    font-size: 0.84rem;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.file-size-muted {
+    opacity: 0.65;
+    font-size: 0.78rem;
+}
+
+.wizard-card {
+    background: rgba(127, 127, 127, 0.08);
+    border: 1px solid var(--kash-border);
+    border-radius: 8px;
+    padding: 22px;
+    margin-bottom: 16px;
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.06);
+}
+.wizard-card h3 {
+    font-size: 1.15rem;
+    margin: 0 0 10px 0;
+}
+.wizard-card p {
+    line-height: 1.45;
+    margin: 4px 0 10px 0;
+}
+
+div[data-testid="stExpander"]:hover {
+    border-left: 4px solid var(--kash-orange);
+}
+.badge {
+    display: inline-block;
+    padding: 5px 10px;
+    border-radius: 999px;
+    background-color: var(--kash-blue-soft);
+    color: var(--kash-navy);
+    font-size: 0.78rem;
+    font-weight: 700;
+    margin-right: 6px;
+    margin-bottom: 6px;
+}
+.badge-high {
+    background-color: var(--kash-navy);
+    color: #FFFFFF;
+}
+.badge-medium {
+    background-color: #FEF3C7;
+    color: #92400E;
+}
+.badge-low {
+    background-color: #DCFCE7;
+    color: #166534;
+}
+.badge-sql {
+    background-color: var(--kash-navy);
+    color: #FFFFFF;
+}
+.badge-pq {
+    background-color: var(--kash-blue-soft);
+    color: #0B4DB3;
+}
+.badge-dax {
+    background-color: #F3E8FF;
+    color: #6B21A8;
+}
+.badge-visual {
+    background-color: #FFF7D6;
+    color: #7A5C00;
+}
+.badge-review {
+    background-color: #FEF3C7;
+    color: #92400E;
+}
+.badge-error {
+    background-color: #FEE2E2;
+    color: var(--kash-red);
+}
+.step-title {
+    font-weight: 800;
+    margin-bottom: 4px;
+}
+.workspace-card {
+    background: rgba(127, 127, 127, 0.08);
+    border: 1px solid var(--kash-border);
+    border-radius: 8px;
+    padding: 20px;
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.055);
+    margin-bottom: 14px;
+}
+.report-card {
+    min-height: 168px;
+    border-top: 4px solid var(--kash-gold);
+}
+.report-title {
+    font-size: 1.05rem;
+    font-weight: 800;
+    margin-bottom: 8px;
+}
+.report-meta {
+    opacity: 0.65;
+    font-size: 0.9rem;
+    line-height: 1.45;
+    margin-bottom: 12px;
+}
+.status-pill {
+    display: inline-block;
+    border-radius: 999px;
+    padding: 5px 10px;
+    font-size: 0.76rem;
+    font-weight: 800;
+    margin-right: 6px;
+    margin-bottom: 6px;
+}
+.pill-sql { background: var(--kash-navy); color: #FFFFFF; }
+.pill-pq { background: var(--kash-blue-soft); color: var(--kash-blue); }
+.pill-review { background: #FEF3C7; color: #92400E; }
+.pill-ok { background: #DCFCE7; color: #166534; }
+.report-header {
+    background: rgba(127, 127, 127, 0.08);
+    border: 1px solid var(--kash-border);
+    border-radius: 8px;
+    padding: 22px 24px;
+    box-shadow: 0 10px 28px rgba(15, 23, 42, 0.06);
+    margin: 12px 0 16px 0;
+}
+.report-header h2 {
+    font-size: 1.7rem;
+    margin: 0 0 8px 0;
+    letter-spacing: 0;
+}
+.report-header p {
+    margin: 0 0 12px 0;
+    line-height: 1.45;
+}
+.kpi-strip {
+    background: rgba(127, 127, 127, 0.08);
+    border: 1px solid var(--kash-border);
+    border-radius: 8px;
+    padding: 16px;
+    box-shadow: 0 8px 20px rgba(15, 23, 42, 0.045);
+}
+
+.stButton > button, .stDownloadButton > button {
+    border-radius: 10px;
+    border: 1px solid var(--kash-border);
+    font-weight: 700;
+}
+.stButton > button[kind="primary"] {
+    background-color: #FF5A1F !important;
+    border-color: #FF5A1F !important;
+    color: white !important;
+}
+.stButton > button[kind="primary"]:hover {
+    background-color: var(--kash-orange-dark) !important;
+    border-color: var(--kash-orange-dark) !important;
+    color: white !important;
+}
+
+@media (max-width: 700px) {
+    .kash-title {
+        font-size: 2rem;
+    }
+    .kash-hero {
+        padding: 24px;
+    }
+}
+</style>
     """,
     unsafe_allow_html=True,
 )
+
 
 st.markdown(
     """
