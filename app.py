@@ -5772,13 +5772,23 @@ if analysis_result:
 
                 st.subheader(f"Report Inspector: {selected_name}")
 
-                with st.container(border=True):
-                    r1, r2, r3, r4, r5 = st.columns(5)
-                    r1.metric("Fields", int(report_row['Field Count']))
-                    r2.metric("Formulas", int(report_row['Formula Count']))
-                    r3.metric("Filters", int(report_row['Filter Count']))
-                    r4.metric("JOIN/MATCH", int(report_row['Join / Match Count']))
-                    r5.metric("Drilldowns", int(report_row.get('Drilldown Count', 0)))
+                r1, r2, r3, r4, r5 = st.columns(5)
+
+                with r1:
+                    with st.container(border=True):
+                        st.metric("Fields", int(report_row['Field Count']))
+                with r2:
+                    with st.container(border=True):
+                        st.metric("Formulas", int(report_row['Formula Count']))
+                with r3:
+                    with st.container(border=True):
+                        st.metric("Filters", int(report_row['Filter Count']))
+                with r4:
+                    with st.container(border=True):
+                        st.metric("JOIN/MATCH", int(report_row['Join / Match Count']))
+                with r5:
+                    with st.container(border=True):
+                        st.metric("Drilldowns", int(report_row.get('Drilldown Count', 0)))
 
                 single_report_excel = build_single_report_excel(
                     report_row, field_df, formula_df, filter_df, join_df,
