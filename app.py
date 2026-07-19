@@ -4693,11 +4693,11 @@ def fallback_report_summary(facts):
 
     if duplicate_status in {'Exact Duplicate', 'Near Duplicate', 'Same Data Source'}:
         duplicate_text = (
-            f"{duplicate_status} — rebuild once where possible and reuse the same "
+            f"{duplicate_status} - rebuild once where possible and reuse the same "
             "Power BI approach for this group."
         )
     else:
-        duplicate_text = "Unique — no duplicate group was detected for this report."
+        duplicate_text = "Unique - no duplicate group was detected for this report."
 
     if facts['recommended_layer'] == 'SQL View':
         direction = (
@@ -4721,7 +4721,7 @@ def fallback_report_summary(facts):
             f"and produces {facts['final_output']}."
         ),
         'complexity': (
-            f"{facts['complexity']} — {source_count} {source_word}, "
+            f"{facts['complexity']} - {source_count} {source_word}, "
             f"{facts['hold_count']} HOLD/intermediate {hold_word}, "
             f"{facts['formula_count']} {formula_word}, "
             f"{facts['filter_count']} {filter_word}, and "
