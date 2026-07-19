@@ -3441,7 +3441,7 @@ st.markdown(
 }
 
 .upload-card, .upload-card-small,
-.wizard-card, .workspace-card,
+.workspace-card,
 .report-header, .kpi-strip {
     background: rgba(127, 127, 127, 0.08) !important;
     border-color: var(--kash-border) !important;
@@ -4261,19 +4261,23 @@ def render_overview_story(report_row, source_df, final_df):
     score = report_complexity_score(report_row)
     risk, risk_level = complexity_label(score)
 
-    st.markdown(
-        f"""
-        <div class="wizard-card">
-          <h3>What this WebFOCUS report does</h3>
-          <p>This report starts from <strong>{source_names or 'detected WebFOCUS sources'}</strong>, applies WebFOCUS logic such as filters, formulas, joins, HOLD tables, and grouping, then produces <strong>{visual}</strong>.</p>
-          <p><strong>Power BI version:</strong> build <strong>{dataset_name}</strong> as a <strong>{shape}</strong>, then use it for the final report page or visual.</p>
-          {badge('Build type: Power BI report')}
-          {badge(f'Risk: {risk}', risk_level)}
-          {badge(f'Complexity score: {score}')}
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+    with st.container(border=True):
+        st.markdown("#### What this WebFOCUS report does")
+        st.markdown(
+            f"This report starts from **{source_names or 'detected WebFOCUS sources'}**, "
+            f"applies WebFOCUS logic such as filters, formulas, joins, HOLD tables, and grouping, "
+            f"then produces **{visual}**."
+        )
+        st.markdown(
+            f"**Power BI version:** build **{dataset_name}** as a **{shape}**, "
+            f"then use it for the final report page or visual."
+        )
+        st.markdown(
+            f"{badge('Build type: Power BI report')} "
+            f"{badge(f'Risk: {risk}', risk_level)} "
+            f"{badge(f'Complexity score: {score}')}",
+            unsafe_allow_html=True,
+        )
 
 
 def source_role_text(source_name, sql_need):
@@ -4474,20 +4478,14 @@ def render_start_here(report_row, source_df, lineage_df, join_df, final_df):
     summary = fallback_report_summary(facts)
     source_text = ', '.join(facts['sources']) if facts['sources'] else 'No source tables detected'
 
-    st.markdown(
-        f"""
-        <div class="wizard-card">
-          <p><strong>Report:</strong> {escape(facts['report'])}</p>
-          <p><strong>Purpose:</strong> {escape(summary['purpose'])}</p>
-          <p><strong>Main sources:</strong> {escape(source_text)}</p>
-          <p><strong>Final output:</strong> {escape(facts['final_output'])}</p>
-          <p><strong>Migration complexity:</strong> {escape(summary['complexity'])}</p>
-          <p><strong>Duplicate status:</strong> {escape(summary['duplicate_status'])}</p>
-          <p><strong>Recommended direction:</strong> {escape(summary['recommended_direction'])}</p>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+    with st.container(border=True):
+        st.markdown(f"**Report:** {escape(facts['report'])}")
+        st.markdown(f"**Purpose:** {escape(summary['purpose'])}")
+        st.markdown(f"**Main sources:** {escape(source_text)}")
+        st.markdown(f"**Final output:** {escape(facts['final_output'])}")
+        st.markdown(f"**Migration complexity:** {escape(summary['complexity'])}")
+        st.markdown(f"**Duplicate status:** {escape(summary['duplicate_status'])}")
+        st.markdown(f"**Recommended direction:** {escape(summary['recommended_direction'])}")
 
 
 def render_source_files_tables(source_df, report_row):
@@ -5225,25 +5223,19 @@ def render_visual_plan(final_df):
         return
 
     for _, row in final_df.iterrows():
-        st.markdown(
-            f"""
-            <div class="wizard-card">
-              <h3>{row['Recommended Final Dataset']}</h3>
-              <p><strong>Dataset shape:</strong> {row['Dataset Shape']}</p>
-              <p><strong>Visual/output:</strong> {row['Suggested Power BI Visual / Output']}</p>
-              <p><strong>Reason:</strong> {row['Reason']}</p>
-              {badge('Review before build', 'medium')}
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
+        with st.container(border=True):
+            st.markdown(f"#### {row['Recommended Final Dataset']}")
+            st.markdown(f"**Dataset shape:** {row['Dataset Shape']}")
+            st.markdown(f"**Visual/output:** {row['Suggested Power BI Visual / Output']}")
+            st.markdown(f"**Reason:** {row['Reason']}")
+            st.markdown(badge('Review before build', 'medium'), unsafe_allow_html=True)
+
         fields = [
             f"Values: {row['Measures / Value Columns'] or 'Confirm value fields'}",
             f"Axis/legend/category: {row['Legend / Category Fields'] or 'Confirm category fields'}",
             f"Source flow: {row['Source Tables / HOLD Flow'] or 'Review source flow'}",
         ]
         st.code('\n'.join(fields), language='text')
-
 
 def collect_review_items(build_plan_df, joins_df, filters_df, formulas_df):
     items = []
