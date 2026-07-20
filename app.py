@@ -742,6 +742,7 @@ def build_ai_build_plan_payload(report_row, source_df, lineage_df, join_df, filt
                 'field': field,
                 'formula_type': str(row.get('Formula Type', '')),
                 'raw_formula': str(row.get('Raw WebFOCUS Formula', ''))[:300],
+                'raw_columns_used': str(row.get('Raw Columns Used', '')),
             })
         unresolved_formulas = unresolved_formulas[:15]
 
@@ -843,8 +844,23 @@ def generate_ai_build_plan(client, model, payload):
             item['field'] for item in payload.get('unresolved_formulas', [])
         } | {c for c in payload.get('numeric_measure_candidates', [])}
 
+        # Also allow raw input columns referenced inside formulas (e.g. SO_NBR
+        # inside EDIT(SO_NBR,...) for DIV1) - these are real fields, just not
+        # output field names, so they were being wrongly flagged before.
+        for item in payload.get('unresolved_formulas', []):
+            raw_cols = item.get('raw_columns_used', '')
+            if raw_cols:
+                allowed_fields.update(c.strip() for c in raw_cols.split(',') if c.strip())
+
+        # Also allow fields mentioned inside filter expression text (e.g.
+        # WHERE PARAMETER EQ SO_NBR) - same false-positive class.
+        for f in payload.get('filters_sample', []) + payload.get('flagged_large_filters', []):
+            expr = f.get('expr', '')
+            allowed_fields.update(re.findall(r'\b[A-Z][A-Z0-9_]{2,}\b', expr))
+
         plan = strip_unverified_steps(plan, allowed_sources, allowed_fields)
         return plan, None
+    
     except Exception as e:
         return None, f'LLM error: {e}'
     
@@ -888,6 +904,80 @@ def _render_plan_step(step, source_df):
             st.caption(f"References: {refs}")
         if step.manual_validation:
             st.warning(step.manual_validation)
+
+
+def build_power_query_build_order(lineage_df, plan):
+    """Combines the HOLD chain's real execution order (from lineage_df) with
+    the AI plan's Power Query steps, so the report maker gets one numbered
+    sequence matching exactly the order they'd click 'Add Step' in Power
+    Query - instead of hunting through separate Data Prep/Calculation cards."""
+    ordered_stages = []
+
+    if lineage_df is not None and not lineage_df.empty:
+        for _, row in lineage_df.sort_values('Step #').iterrows():
+            output_table = str(row.get('Output Table', '') or '').strip()
+            if not output_table:
+                continue
+            ordered_stages.append({
+                'stage_number': int(row.get('Step #', len(ordered_stages) + 1)),
+                'output_table': output_table,
+                'what_happens': str(row.get('What Happens In This Step', '')),
+                'keys': str(row.get('Key Fields / BY / ACROSS', '')),
+                'matched_steps': [],
+            })
+
+    if plan is not None:
+        pq_steps = [
+            step for step in (plan.data_preparation + plan.calculation_plan + plan.filter_parameter_plan)
+            if step.power_bi_layer == "Power Query"
+        ]
+        for step in pq_steps:
+            matched = False
+            for stage in ordered_stages:
+                refs = set(step.referenced_sources) | set(step.referenced_fields)
+                if stage['output_table'] in refs or any(r in stage['what_happens'] for r in refs):
+                    stage['matched_steps'].append(step)
+                    matched = True
+                    break
+            if not matched and ordered_stages:
+                ordered_stages[-1]['matched_steps'].append(step)
+            elif not matched:
+                ordered_stages.append({
+                    'stage_number': len(ordered_stages) + 1,
+                    'output_table': step.title,
+                    'what_happens': step.action,
+                    'keys': '',
+                    'matched_steps': [step],
+                })
+
+    return ordered_stages
+
+
+def render_power_query_build_order(lineage_df, plan):
+    stages = build_power_query_build_order(lineage_df, plan)
+    if not stages:
+        st.info("No staging steps detected for this report - it likely reads directly from source with no HOLD chain.")
+        return
+
+    st.markdown(
+        "Build these as Power Query **Applied Steps in this exact order**. "
+        "Each stage below corresponds to one WebFOCUS HOLD table, in the sequence it was originally computed."
+    )
+
+    for stage in stages:
+        with st.container(border=True):
+            st.markdown(f"**Stage {stage['stage_number']}: {stage['output_table']}**")
+            st.caption(stage['what_happens'])
+            if stage['keys']:
+                st.caption(f"Key fields / grouping: {stage['keys']}")
+            if not stage['matched_steps']:
+                st.caption("No specific transformation steps returned for this stage - review manually.")
+            for step in stage['matched_steps']:
+                st.markdown(f"- **{step.title}**: {step.action}")
+                if step.manual_validation:
+                    st.warning(step.manual_validation)
+
+
 
 
 def render_ai_build_plan(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df):
@@ -959,45 +1049,47 @@ def render_ai_build_plan(report_row, source_df, lineage_df, join_df, filter_df, 
     st.write(f"**Likely purpose:** {summary.likely_purpose}")
     st.write(f"**Report type:** {summary.report_type}")
 
-    tabs = st.tabs(["Implementation Steps", "Data Prep", "Calculations", "Filters/Joins", "Pages", "Validation", "Manual Review"])
-
+    tabs = st.tabs(["Build Order", "Implementation Steps", "Data Prep", "Calculations", "Filters/Joins", "Pages", "Validation", "Manual Review"])
     with tabs[0]:
+        render_power_query_build_order(lineage_df, plan)
+
+    with tabs[1]:
         if not plan.implementation_plan:
             st.info("No implementation steps returned.")
         for step in sorted(plan.implementation_plan, key=lambda s: s.step_number):
             _render_plan_step(step, source_df)
 
-    with tabs[1]:
+    with tabs[2]:
         if not plan.data_preparation:
             st.info("No data preparation steps returned.")
         for step in plan.data_preparation:
             _render_plan_step(step, source_df)
 
-    with tabs[2]:
+    with tabs[3]:
         if not plan.calculation_plan:
             st.info("No calculation translations returned.")
         for step in plan.calculation_plan:
             _render_plan_step(step, source_df)
 
-    with tabs[3]:
+    with tabs[4]:
         if not plan.filter_parameter_plan:
             st.info("No filter/join items returned.")
         for step in plan.filter_parameter_plan:
             _render_plan_step(step, source_df)
 
-    with tabs[4]:
+    with tabs[5]:
         if not plan.page_recommendations:
             st.info("No page/visual recommendations returned.")
         for step in plan.page_recommendations:
             _render_plan_step(step, source_df)
 
-    with tabs[5]:
+    with tabs[6]:
         if not plan.validation_checks:
             st.info("No validation checks returned.")
         for idx, check in enumerate(plan.validation_checks, start=1):
             st.write(f"{idx}. {check}")
 
-    with tabs[6]:
+    with tabs[7]:
         if not plan.manual_review_items:
             st.success("No manual review items flagged.")
         for idx, item in enumerate(plan.manual_review_items, start=1):
