@@ -812,6 +812,52 @@ Every entry in high_risk_joins must appear in filter_parameter_plan or implement
 cardinality). Every entry in unresolved_formulas must get exactly one calculation_plan step.
 """
 
+VALID_POWER_BI_LAYERS = {
+    "Source SQL", "Power Query", "Mapping Table", "Semantic Model",
+    "DAX Measure", "Calculated Column", "Report Filter", "Slicer",
+    "Visual", "Drill-through", "Paginated Report", "Manual Review",
+}
+
+# Priority order when the model returns a combined value like "Source SQL|Power Query" -
+# pick the first one that appears in the combined string, in this precedence order.
+_LAYER_PRECEDENCE = [
+    "Power Query", "Source SQL", "Mapping Table", "Semantic Model",
+    "DAX Measure", "Calculated Column", "Report Filter", "Slicer",
+    "Visual", "Drill-through", "Paginated Report", "Manual Review",
+]
+
+
+def _coerce_power_bi_layer(value):
+    if value in VALID_POWER_BI_LAYERS:
+        return value
+    # Model combined two or more valid values, e.g. "Source SQL|Power Query"
+    # or "DAX Measure|Calculated Column" - pick one deterministically.
+    parts = re.split(r'[|/,]', str(value))
+    parts = [p.strip() for p in parts if p.strip() in VALID_POWER_BI_LAYERS]
+    if parts:
+        for preferred in _LAYER_PRECEDENCE:
+            if preferred in parts:
+                return preferred
+        return parts[0]
+    return "Manual Review"  # unrecognized value entirely - safest fallback
+
+
+def normalize_power_bi_layers(raw):
+    """Fixes cases where the model returns a combined power_bi_layer value
+    (e.g. 'Source SQL|Power Query') instead of picking one valid Literal,
+    before Pydantic validation runs."""
+    section_keys = [
+        'implementation_plan', 'data_preparation', 'calculation_plan',
+        'filter_parameter_plan', 'page_recommendations',
+    ]
+    for key in section_keys:
+        steps = raw.get(key)
+        if not isinstance(steps, list):
+            continue
+        for step in steps:
+            if isinstance(step, dict) and 'power_bi_layer' in step:
+                step['power_bi_layer'] = _coerce_power_bi_layer(step['power_bi_layer'])
+    return raw
 
 def generate_ai_build_plan(client, model, payload):
     """Single on-demand API call. Returns (BuildPlan | None, error_str | None)."""
@@ -833,6 +879,8 @@ def generate_ai_build_plan(client, model, payload):
         raw = parse_llm_json(response.output_text)
         if not raw:
             return None, f'Model did not return parseable JSON. Raw response (truncated): {response.output_text[:500]}'
+
+        raw = normalize_power_bi_layers(raw)
 
         try:
             plan = BuildPlan.model_validate(raw)
