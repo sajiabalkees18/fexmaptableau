@@ -859,26 +859,55 @@ def normalize_power_bi_layers(raw):
                 step['power_bi_layer'] = _coerce_power_bi_layer(step['power_bi_layer'])
     return raw
 
-def generate_ai_build_plan(client, model, payload):
-    """Single on-demand API call. Returns (BuildPlan | None, error_str | None)."""
-    user_prompt = json.dumps(payload, ensure_ascii=False)
-    output_budget = {
-        'Very Small': 1200, 'Small': 1800, 'Medium': 2800, 'High': 4000, 'Large': 4000, 'Very Complex': 5000,
-    }.get(payload.get('complexity_level', 'Medium'), 2800)
+_COMPLEXITY_ALIASES = {'High': 'Very Complex', 'Low': 'Small'}
 
-    try:
-        response = client.responses.create(
-            model=model,
-            input=[
-                {"role": "system", "content": AI_BUILD_PLAN_SYSTEM_PROMPT},
-                {"role": "user", "content": user_prompt},
-            ],
-            temperature=0.1,
-            max_output_tokens=output_budget,
-        )
-        raw = parse_llm_json(response.output_text)
+def generate_ai_build_plan(client, model, payload):
+    """Single on-demand API call, with automatic retry on truncation.
+    Returns (BuildPlan | None, error_str | None)."""
+    user_prompt = json.dumps(payload, ensure_ascii=False)
+
+    complexity = payload.get('complexity_level', 'Medium')
+    complexity = _COMPLEXITY_ALIASES.get(complexity, complexity)
+
+    base_budget = {
+        'Very Small': 1500, 'Small': 2200, 'Medium': 3500,
+        'Large': 5500, 'Very Complex': 7000,
+    }.get(complexity, 3500)
+
+    max_budget_cap = 16000
+    output_budget = base_budget
+    last_raw_text = ''
+
+    while True:
+        try:
+            response = client.responses.create(
+                model=model,
+                input=[
+                    {"role": "system", "content": AI_BUILD_PLAN_SYSTEM_PROMPT},
+                    {"role": "user", "content": user_prompt},
+                ],
+                temperature=0.1,
+                max_output_tokens=output_budget,
+            )
+        except Exception as e:
+            return None, f'LLM error: {e}'
+
+        last_raw_text = response.output_text or ''
+        was_truncated = getattr(response, 'status', None) == 'incomplete'
+
+        raw = parse_llm_json(last_raw_text)
+
+        if not raw and was_truncated and output_budget < max_budget_cap:
+            output_budget = min(output_budget * 2, max_budget_cap)
+            continue
+
         if not raw:
-            return None, f'Model did not return parseable JSON. Raw response (truncated): {response.output_text[:500]}'
+            reason = (
+                ' (response was truncated before completing JSON - '
+                'consider shrinking the payload or raising max_output_tokens further)'
+                if was_truncated else ''
+            )
+            return None, f'Model did not return parseable JSON{reason}. Raw response (truncated): {last_raw_text[:500]}'
 
         raw = normalize_power_bi_layers(raw)
 
@@ -892,25 +921,17 @@ def generate_ai_build_plan(client, model, payload):
             item['field'] for item in payload.get('unresolved_formulas', [])
         } | {c for c in payload.get('numeric_measure_candidates', [])}
 
-        # Also allow raw input columns referenced inside formulas (e.g. SO_NBR
-        # inside EDIT(SO_NBR,...) for DIV1) - these are real fields, just not
-        # output field names, so they were being wrongly flagged before.
         for item in payload.get('unresolved_formulas', []):
             raw_cols = item.get('raw_columns_used', '')
             if raw_cols:
                 allowed_fields.update(c.strip() for c in raw_cols.split(',') if c.strip())
 
-        # Also allow fields mentioned inside filter expression text (e.g.
-        # WHERE PARAMETER EQ SO_NBR) - same false-positive class.
         for f in payload.get('filters_sample', []) + payload.get('flagged_large_filters', []):
             expr = f.get('expr', '')
             allowed_fields.update(re.findall(r'\b[A-Z][A-Z0-9_]{2,}\b', expr))
 
         plan = strip_unverified_steps(plan, allowed_sources, allowed_fields)
         return plan, None
-    
-    except Exception as e:
-        return None, f'LLM error: {e}'
     
 
     
@@ -1273,13 +1294,12 @@ def filter_fex_items_by_resource_analyzer(fex_items, allowed_program_names):
 
 
 def raw_db_fields(formula, defined_names):
-    tokens = re.findall(r'\b([A-Z][A-Z0-9_]{2,})\b', formula.upper())
+    tokens = re.findall(r'\b([A-Z][A-Z0-9_]{2,}|[0-9][A-Z][A-Z0-9_]{1,})\b', formula.upper())
 
     return sorted({
         t for t in tokens
-        if t not in WF_KEYWORDS and t not in defined_names
+        if t not in WF_KEYWORDS and t not in defined_names and not t.isdigit()
     })
-
 
 def strip_comments(text):
     lines = [
@@ -2250,16 +2270,13 @@ def parse_fex(fex_text):
         if not is_hold_like_table(s, explicit_hold_names)
     ]
 
-    primary = result['sources'][0] if result['sources'] else ''
-    def_src = define_src[0] if define_src else primary
-
-    for block in re.findall(
-        r'DEFINE\s+FILE\s+\S+\s*(.*?)END',
+    for def_src, block in re.findall(
+        r'DEFINE\s+FILE\s+(\S+)\s*(.*?)END',
         text,
         re.IGNORECASE | re.DOTALL
     ):
         for fname, fmt, formula in re.findall(
-            r'([A-Za-z_]\w*)\s*/\s*([A-Za-z0-9%.]+)\s*=\s*(.*?);',
+            r'([A-Za-z0-9_]\w*)\s*/\s*([A-Za-z0-9%.]+)\s*=\s*(.*?);',
             block,
             re.DOTALL
         ):
@@ -2297,7 +2314,7 @@ def parse_fex(fex_text):
         re.IGNORECASE | re.DOTALL
     ):
         for fname, fmt, formula, alias in re.findall(
-            r'COMPUTE\s+([A-Za-z_]\w*)\s*/\s*([A-Za-z0-9%.]+)\s*=\s*(.*?);'
+            r'COMPUTE\s+([A-Za-z0-9_]\w*)\s*/\s*([A-Za-z0-9%.]+)\s*=\s*(.*?);'
             r'(?:\s*AS\s*[\'"]([^\'"]*)[\'"])?',
             block,
             re.IGNORECASE | re.DOTALL
@@ -2952,234 +2969,6 @@ def build_display_tables(parsed_results, duplicate_records, allowed_program_name
     }
 
 
-def append_rows(ws_detail, parsed, folder, fex_name):
-    row = ws_detail.max_row + 1
-
-    source_name_set = parsed['source_name_set']
-    calculated_name_set = parsed['calculated_name_set']
-    calculated_counts = parsed['calculated_counts']
-    step_counter = defaultdict(int)
-
-    def get_multiple_formula_flag(fn):
-        if fn in calculated_counts:
-            return 'Y' if calculated_counts.get(fn, 0) > 1 else 'N'
-        return ''
-
-    def add_row(field_type, field_name, source_table, used_in, formula='', raw='', formula_step=''):
-        nonlocal row
-
-        field_role = classify_field_role(field_name, source_name_set, calculated_name_set)
-        multiple_formula = get_multiple_formula_flag(field_name)
-        bg, fg = FIELD_TYPE_COLORS.get(field_type, ('FFFFFF', '000000'))
-
-        vals = [
-            folder,
-            fex_name,
-            field_type,
-            field_role,
-            formula_step,
-            multiple_formula,
-            field_name,
-            source_table,
-            used_in,
-            formula,
-            raw,
-        ]
-
-        for col, val in enumerate(vals, 1):
-            _write_cell(ws_detail, row, col, val, bg, fg)
-
-        row += 1
-
-    source_names_only = {f['field'] for f in parsed['source_fields']}
-
-    for f in parsed['source_fields']:
-        add_row('Source Field (DB Column)', f['field'], f['source'], 'DB Source')
-
-    for f in parsed['define_fields']:
-        step_counter[f['field']] += 1
-
-        add_row(
-            'Calculated - DEFINE',
-            f['field'],
-            f['source'],
-            'DEFINE FILE',
-            f['formula'],
-            ', '.join(f['raw_fields']),
-            step_counter[f['field']]
-        )
-
-    for f in parsed['compute_fields']:
-        step_counter[f['field']] += 1
-
-        add_row(
-            'Calculated - COMPUTE',
-            f['field'],
-            f['source'],
-            'TABLE/COMPUTE',
-            f['formula'],
-            ', '.join(f['raw_fields']),
-            step_counter[f['field']]
-        )
-
-    for f in parsed['by_real']:
-        if f['field'] in source_names_only:
-            continue
-
-        add_row('BY Field (Real)', f['field'], f['source'], 'BY')
-
-    for f in parsed['by_calc']:
-        add_row('BY Field (Calculated)', f['field'], f['source'], 'BY')
-
-
-def write_sheet2(ws_sheet2, groups, unparsed):
-    setup_sheet(ws_sheet2, SHEET2_HEADERS, SHEET2_WIDTHS)
-
-    rows_to_write = []
-
-    for fp, members in groups.items():
-        sorted_members = sorted(members, key=lambda x: (x[0].lower(), x[1].lower()))
-
-        if len(sorted_members) > 1:
-            rep_folder, rep_fex = sorted_members[0]
-            rows_to_write.append((rep_folder, rep_fex, 'Yes'))
-        else:
-            folder, fex_name = sorted_members[0]
-            rows_to_write.append((folder, fex_name, 'No'))
-
-    for folder, fex_name in unparsed:
-        rows_to_write.append((folder, fex_name, 'Unparsed'))
-
-    rows_to_write.sort(key=lambda x: (x[0].lower(), x[1].lower()))
-
-    for row_num, (folder, fex_name, flag) in enumerate(rows_to_write, start=2):
-        if flag == 'Yes':
-            bg, fg = COLORS['s2_yes']
-        elif flag == 'Unparsed':
-            bg, fg = COLORS['unparsed']
-        else:
-            bg, fg = COLORS['s2_no']
-
-        _write_cell(ws_sheet2, row_num, 1, folder, bg, fg)
-        _write_cell(ws_sheet2, row_num, 2, fex_name, bg, fg)
-        _write_cell(ws_sheet2, row_num, 3, flag, bg, fg, bold=(flag == 'Yes'))
-
-
-def write_sheet3(ws_sheet3, groups, group_map, unparsed):
-    setup_sheet(ws_sheet3, SHEET3_HEADERS, SHEET3_WIDTHS)
-
-    row = 2
-
-    dup_groups = [(fp, m) for fp, m in groups.items() if len(m) > 1]
-    unique_groups = [(fp, m) for fp, m in groups.items() if len(m) == 1]
-
-    dup_groups.sort(
-        key=lambda kv: int(re.search(r'\d+', group_map.get(kv[1][0], 'Group 0')).group())
-    )
-
-    for color_index, (fp, members) in enumerate(dup_groups):
-        real_tables_fp, all_fields_fp = fp
-        group_label = group_map.get(members[0], '')
-        group_size = len(members)
-        tables_str = ', '.join(sorted(real_tables_fp))
-        field_count = len(all_fields_fp)
-
-        color_key = GROUP_COLOR_CYCLE[color_index % len(GROUP_COLOR_CYCLE)]
-        bg, fg = COLORS[color_key]
-
-        for folder, fex_name in sorted(members):
-            _write_cell(ws_sheet3, row, 1, group_label, bg, fg, bold=True)
-            _write_cell(ws_sheet3, row, 2, group_size, bg, fg)
-            _write_cell(ws_sheet3, row, 3, folder, bg, fg)
-            _write_cell(ws_sheet3, row, 4, fex_name, bg, fg)
-            _write_cell(ws_sheet3, row, 5, tables_str, bg, fg)
-            _write_cell(ws_sheet3, row, 6, field_count, bg, fg)
-            row += 1
-
-    bg, fg = COLORS['unique']
-
-    for fp, members in sorted(unique_groups, key=lambda kv: kv[1][0][1].lower()):
-        real_tables_fp, all_fields_fp = fp
-        tables_str = ', '.join(sorted(real_tables_fp))
-        field_count = len(all_fields_fp)
-        folder, fex_name = members[0]
-
-        _write_cell(ws_sheet3, row, 1, 'Unique', bg, fg)
-        _write_cell(ws_sheet3, row, 2, 1, bg, fg)
-        _write_cell(ws_sheet3, row, 3, folder, bg, fg)
-        _write_cell(ws_sheet3, row, 4, fex_name, bg, fg)
-        _write_cell(ws_sheet3, row, 5, tables_str, bg, fg)
-        _write_cell(ws_sheet3, row, 6, field_count, bg, fg)
-        row += 1
-
-    if unparsed:
-        bg, fg = COLORS['unparsed']
-
-        for folder, fex_name in sorted(unparsed, key=lambda x: (x[0].lower(), x[1].lower())):
-            _write_cell(ws_sheet3, row, 1, 'Unparsed', bg, fg)
-            _write_cell(ws_sheet3, row, 2, 1, bg, fg)
-            _write_cell(ws_sheet3, row, 3, folder, bg, fg)
-            _write_cell(ws_sheet3, row, 4, fex_name, bg, fg)
-            _write_cell(ws_sheet3, row, 5, '', bg, fg)
-            _write_cell(ws_sheet3, row, 6, 0, bg, fg)
-            row += 1
-
-
-def write_sheet4(ws_sheet4, total_ra_programs, total_processed, migration_count, unique_tables):
-    setup_sheet(ws_sheet4, SHEET4_HEADERS, SHEET4_WIDTHS)
-
-    total_tables = len(unique_tables)
-
-    summary_rows = [
-        ('Total Reports Listed in Resource Analyzer', total_ra_programs),
-        ('Total Resource Analyzer Reports Found and Processed', total_processed),
-        ('Total Consolidated after Duplicate Elimination', migration_count),
-        ('Total Unique Tables Used', total_tables),
-    ]
-
-    row_num = 2
-
-    for metric, count in summary_rows:
-        _write_cell(ws_sheet4, row_num, 1, metric, 'F2F2F2', '000000', bold=True)
-        _write_cell(ws_sheet4, row_num, 2, count, 'F2F2F2', '000000')
-        row_num += 1
-
-    row_num += 2
-
-    _write_cell(ws_sheet4, row_num, 1, 'All Unique Tables Used', '1F4E79', 'FFFFFF', bold=True)
-    _write_cell(ws_sheet4, row_num, 2, 'Table Name', '1F4E79', 'FFFFFF', bold=True)
-
-    row_num += 1
-
-    for idx, table_name in enumerate(sorted(unique_tables), start=1):
-        _write_cell(ws_sheet4, row_num, 1, idx, 'FFFFFF', '000000')
-        _write_cell(ws_sheet4, row_num, 2, table_name, 'FFFFFF', '000000')
-        row_num += 1
-
-
-def write_sheet5(ws_sheet5, matched_pairs, allowed_program_names):
-    setup_sheet(ws_sheet5, SHEET5_HEADERS, SHEET5_WIDTHS)
-
-    row = 2
-    matched_lookup = defaultdict(list)
-
-    for ra_program, fex_name in matched_pairs:
-        matched_lookup[ra_program].append(fex_name)
-
-    for program_name in sorted(allowed_program_names):
-        matched_files = ', '.join(sorted(set(matched_lookup.get(program_name, []))))
-
-        _write_cell(ws_sheet5, row, 1, program_name, 'FFFFFF', '000000')
-        _write_cell(
-            ws_sheet5,
-            row,
-            2,
-            matched_files if matched_files else 'Not Found in Uploaded FEX Folder/ZIP',
-            'FFFFFF',
-            '000000'
-        )
-        row += 1
-
 
 def write_filter_parameter_sheet(ws, parsed_results):
     setup_sheet(ws, FILTER_PARAM_HEADERS, FILTER_PARAM_WIDTHS)
@@ -3232,28 +3021,6 @@ def write_formula_mapping_sheet(ws, parsed_results):
             row += 1
 
 
-def write_output_formats_sheet(ws, parsed_results):
-    setup_sheet(ws, OUTPUT_FORMAT_HEADERS, OUTPUT_FORMAT_WIDTHS)
-    row = 2
-
-    for folder, fex_name, parsed in parsed_results:
-        if parsed is None:
-            continue
-
-        for item in parsed['output_formats']:
-            vals = [
-                folder,
-                fex_name,
-                item['command'],
-                item['output_name'],
-                item['format'],
-                item['power_bi'],
-            ]
-
-            for col, val in enumerate(vals, 1):
-                _write_cell(ws, row, col, val, 'FFFFFF', '000000')
-
-            row += 1
 
 
 def write_join_match_sheet(ws, parsed_results):
@@ -3509,50 +3276,6 @@ def collect_fex_from_zip(uploaded_zip):
 
     return files
 
-
-def prepare_workbook():
-    wb = Workbook()
-
-    ws_detail = wb.active
-    ws_detail.title = 'Sheet1'
-    setup_sheet(ws_detail, DETAIL_HEADERS, DETAIL_WIDTHS)
-
-    ws_sheet2 = wb.create_sheet('Unique Reports')
-    setup_sheet(ws_sheet2, SHEET2_HEADERS, SHEET2_WIDTHS)
-
-    ws_sheet3 = wb.create_sheet('Duplicate Groups')
-    setup_sheet(ws_sheet3, SHEET3_HEADERS, SHEET3_WIDTHS)
-
-    ws_sheet4 = wb.create_sheet('Summary Report')
-    setup_sheet(ws_sheet4, SHEET4_HEADERS, SHEET4_WIDTHS)
-
-    ws_sheet5 = wb.create_sheet('Resource Analyzer Match')
-    setup_sheet(ws_sheet5, SHEET5_HEADERS, SHEET5_WIDTHS)
-
-    ws_filters = wb.create_sheet('Filters and Parameters')
-    setup_sheet(ws_filters, FILTER_PARAM_HEADERS, FILTER_PARAM_WIDTHS)
-
-    ws_formulas = wb.create_sheet('Formula Mapping')
-    setup_sheet(ws_formulas, FORMULA_MAPPING_HEADERS, FORMULA_MAPPING_WIDTHS)
-
-    ws_formats = wb.create_sheet('Output Formats')
-    setup_sheet(ws_formats, OUTPUT_FORMAT_HEADERS, OUTPUT_FORMAT_WIDTHS)
-
-    ws_join_match = wb.create_sheet('JOIN MATCH Mapping')
-    setup_sheet(ws_join_match, JOIN_MATCH_HEADERS, JOIN_MATCH_WIDTHS)
-
-    return (
-        wb,
-        ws_detail,
-        ws_sheet2,
-        ws_sheet3,
-        ws_sheet4,
-        ws_sheet5,
-        ws_filters,
-        ws_formulas,
-        ws_formats,
-        ws_join_match,
-    )
 
 
 def _append_row_values(ws, values, bg='FFFFFF', fg='000000', bold=False):
