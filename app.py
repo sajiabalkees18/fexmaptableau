@@ -917,6 +917,19 @@ def generate_ai_build_plan(client, model, payload):
             return None, f'AI response failed schema validation: {ve}'
 
         allowed_sources = set(payload.get('sources', []))
+        # HOLD/staging tables are legitimate pipeline elements even though they
+        # aren't "Original report source" - include them so the AI isn't
+        # penalized for correctly citing intermediate HOLD tables.
+        allowed_sources |= {
+            step.get('table', '') for step in payload.get('hold_staging_steps', [])
+            if step.get('table')
+        }
+        for j in payload.get('joins', []) + payload.get('high_risk_joins', []):
+            for side_key in ('left', 'right'):
+                table_part = j.get(side_key, '').split('[')[0].strip()
+                if table_part:
+                    allowed_sources.add(table_part)
+
         allowed_fields = set(payload.get('shown_fields', [])) | {
             item['field'] for item in payload.get('unresolved_formulas', [])
         } | {c for c in payload.get('numeric_measure_candidates', [])}
@@ -929,6 +942,18 @@ def generate_ai_build_plan(client, model, payload):
         for f in payload.get('filters_sample', []) + payload.get('flagged_large_filters', []):
             expr = f.get('expr', '')
             allowed_fields.update(re.findall(r'\b[A-Z][A-Z0-9_]{2,}\b', expr))
+
+        # Key/grouping fields mentioned in HOLD staging steps ("BY WO_NBR, BY OPNO2")
+        # are real fields used throughout the pipeline, not just output-shown fields.
+        for step in payload.get('hold_staging_steps', []):
+            allowed_fields.update(re.findall(r'\b[A-Z][A-Z0-9_]{2,}\b', step.get('keys', '').upper()))
+
+        # Fields embedded in join descriptions (format "TABLE[FIELD]")
+        for j in payload.get('joins', []) + payload.get('high_risk_joins', []):
+            for side_key in ('left', 'right'):
+                m = re.search(r'\[([^\]]+)\]', j.get(side_key, ''))
+                if m:
+                    allowed_fields.add(m.group(1).strip().upper())
 
         plan = strip_unverified_steps(plan, allowed_sources, allowed_fields)
         return plan, None
