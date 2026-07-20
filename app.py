@@ -4533,6 +4533,7 @@ def build_fex_diff_text(text_a, name_a, text_b, name_b):
     diff = difflib.unified_diff(lines_a, lines_b, fromfile=name_a, tofile=name_b, lineterm='')
     return '\n'.join(diff)
 
+
 def compute_diff_blocks(text_a, text_b, context=2):
     lines_a = text_a.splitlines()
     lines_b = text_b.splitlines()
@@ -4544,16 +4545,7 @@ def compute_diff_blocks(text_a, text_b, context=2):
         return [(start_idx + offset + 1, line) for offset, line in enumerate(lines)]
 
     for tag, i1, i2, j1, j2 in sm.get_opcodes():
-        if tag == 'equal':
-            length = i2 - i1
-            if length <= context * 2:
-                blocks.append(('equal', numbered(lines_a[i1:i2], i1), numbered(lines_b[j1:j2], j1)))
-            else:
-                blocks.append(('equal', numbered(lines_a[i1:i1 + context], i1), numbered(lines_b[j1:j1 + context], j1)))
-                blocks.append(('collapsed', length - 2 * context, None))
-                blocks.append(('equal', numbered(lines_a[i2 - context:i2], i2 - context), numbered(lines_b[j2 - context:j2], j2 - context)))
-        else:
-            blocks.append((tag, numbered(lines_a[i1:i2], i1), numbered(lines_b[j1:j2], j1)))
+        blocks.append((tag, numbered(lines_a[i1:i2], i1), numbered(lines_b[j1:j2], j1)))
 
     return blocks
 
