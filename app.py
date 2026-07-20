@@ -1072,53 +1072,124 @@ def render_power_query_build_order(lineage_df, plan):
                     st.warning(step.manual_validation)
 
 
-def _get_cached_ai_plan(report_row):
-    report_key = re.sub(r'[^A-Za-z0-9_]+', '_', str(report_row.get('FEX Name', '')) + '_' + str(report_row.get('File Path', '')))
-    cache = st.session_state.setdefault('ai_build_plan_cache', {})
-    cached = cache.get(report_key)
-    if cached is None:
-        return None, None, False
-    plan, error = cached
-    if error:
-        return None, error, False
-    return plan, None, True
+def render_ai_build_plan(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df):
+    st.markdown(
+        "Generates a **hybrid rule-based + AI** build plan: DECODE tables and structural idioms are "
+        "translated deterministically (no AI, no cost), and one AI call organizes the remaining judgment "
+        "calls - JOIN risk, novel formulas, and page/visual suggestions."
+    )
 
+    final_table_name = final_df.iloc[0]['Recommended Final Dataset'] if final_df is not None and not final_df.empty else 'final_table'
+    decode_pack = build_decode_migration_pack(mapping_df, final_table_name)
 
-def _render_ai_generate_bar(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df):
-    """One button at the top of the build plan that populates AI content
-    across every merged tab at once, instead of per-tab generate buttons."""
+    st.markdown("#### Rule-Based Translations (no AI, zero cost)")
+    if not decode_pack:
+        st.info("No DECODE mapping tables were detected on this report.")
+    for item in decode_pack:
+        with st.container(border=True):
+            st.markdown(f"**{item['mapping_table_name']}** ({item['pair_count']} pairs) → {item['recommended_approach']}")
+            if 'code' in item:
+                st.code(item['code'], language='DAX')
+            if 'lookup_csv' in item:
+                st.caption("Lookup table CSV:")
+                st.code(item['lookup_csv'], language='text')
+                st.caption("Merge step:")
+                st.code(item['merge_code'], language='text')
+
+    st.markdown("---")
+
     client = get_openai_client()
-    report_key = re.sub(r'[^A-Za-z0-9_]+', '_', str(report_row.get('FEX Name', '')) + '_' + str(report_row.get('File Path', '')))
-    cache = st.session_state.setdefault('ai_build_plan_cache', {})
-    already_generated = report_key in cache
-
     if client is None:
         st.warning(
             "OpenAI is not configured. Add `OPENAI_API_KEY` to `.streamlit/secrets.toml` "
-            "to enable AI-assisted content across the tabs below."
+            "(e.g. `OPENAI_API_KEY = \"sk-...\"`) to enable the AI-assisted portion."
         )
         return
 
-    label = "Regenerate AI Insights" if already_generated else "Generate AI Insights"
-    if st.button(label, key=f"ai_generate_bar_{report_key}", type="primary"):
+    report_key = re.sub(r'[^A-Za-z0-9_]+', '_', str(report_row.get('FEX Name', '')) + '_' + str(report_row.get('File Path', '')))
+    cache = st.session_state.setdefault('ai_build_plan_cache', {})
+
+    generate_clicked = st.button(
+        "Generate AI build plan" if report_key not in cache else "Regenerate AI build plan",
+        key=f"ai_build_plan_btn_{report_key}",
+    )
+
+    if generate_clicked:
         payload = build_ai_build_plan_payload(
             report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df
         )
         with st.spinner("Calling OpenAI (one request for this report)..."):
             plan, error = generate_ai_build_plan(client, "gpt-4.1-mini", payload)
         cache[report_key] = (plan, error)
-        st.rerun()
 
-    if already_generated:
-        _, error = cache[report_key]
-        if error:
-            st.error(error)
-        else:
-            st.caption("AI insights are loaded below. Click Regenerate to refresh them.")
-    else:
-        st.caption("Click above to add AI-assisted notes, risk flags, and calculation translations into the tabs below.")
+    cached = cache.get(report_key)
+    if cached is None:
+        st.info("Click the button above to generate the AI-assisted portion of the build plan.")
+        return
 
+    plan, error = cached
+    if error:
+        st.error(error)
+        return
 
+    summary = plan.report_summary
+    st.markdown("#### AI-Assisted Plan")
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Complexity", summary.complexity_level)
+    c2.metric("Overall confidence", f"{summary.overall_confidence}%")
+    c3.metric("Manual review items", len(plan.manual_review_items))
+    st.write(f"**Likely purpose:** {summary.likely_purpose}")
+    st.write(f"**Report type:** {summary.report_type}")
+
+    tabs = st.tabs(["Build Order", "Implementation Steps", "Data Prep", "Calculations", "Filters/Joins", "Pages", "Validation", "Manual Review"])
+    with tabs[0]:
+        render_power_query_build_order(lineage_df, plan)
+
+    with tabs[1]:
+        if not plan.implementation_plan:
+            st.info("No implementation steps returned.")
+        for step in sorted(plan.implementation_plan, key=lambda s: s.step_number):
+            _render_plan_step(step, source_df)
+
+    with tabs[2]:
+        if not plan.data_preparation:
+            st.info("No data preparation steps returned.")
+        for step in plan.data_preparation:
+            _render_plan_step(step, source_df)
+
+    with tabs[3]:
+        if not plan.calculation_plan:
+            st.info("No calculation translations returned.")
+        for step in plan.calculation_plan:
+            _render_plan_step(step, source_df)
+
+    with tabs[4]:
+        if not plan.filter_parameter_plan:
+            st.info("No filter/join items returned.")
+        for step in plan.filter_parameter_plan:
+            _render_plan_step(step, source_df)
+
+    with tabs[5]:
+        if not plan.page_recommendations:
+            st.info("No page/visual recommendations returned.")
+        for step in plan.page_recommendations:
+            _render_plan_step(step, source_df)
+
+    with tabs[6]:
+        if not plan.validation_checks:
+            st.info("No validation checks returned.")
+        for idx, check in enumerate(plan.validation_checks, start=1):
+            st.write(f"{idx}. {check}")
+
+    with tabs[7]:
+        if not plan.manual_review_items:
+            st.success("No manual review items flagged.")
+        for idx, item in enumerate(plan.manual_review_items, start=1):
+            st.warning(f"{idx}. {item}")
+        if plan.limitations:
+            st.caption("Limitations:")
+            for lim in plan.limitations:
+                st.caption(f"• {lim}")
 
 
 
@@ -5988,120 +6059,35 @@ def render_filters_tab(filter_df):
 def render_power_bi_build_plan(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df, drilldown_df=None):
     st.info("The full evidence workbook is available from the Download Full Excel Report button.")
 
-    _render_ai_generate_bar(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df)
-    plan, ai_error, ai_available = _get_cached_ai_plan(report_row)
-
-    st.markdown("---")
-
-    tabs = st.tabs([
-        "Build Order",
+    ai_tab, sql_tab, pq_tab, model_dax_tab, visual_tab, validation_tab = st.tabs([
+        "AI Build Plan",
         "SQL View",
         "Power Query",
-        "Calculations & Mappings",
-        "Filters, Joins & Risks",
         "Data Model & DAX",
         "Visuals",
-        "Manual Review",
         "Validation",
     ])
 
-    with tabs[0]:
-        if ai_available:
-            render_power_query_build_order(lineage_df, plan)
-        else:
-            st.info("Generate AI Insights above to see the recommended build order.")
+    with ai_tab:
+        render_ai_build_plan(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df)
 
-    with tabs[1]:
+    with sql_tab:
         render_sql_view_recommendation_inspector(report_row, source_df, lineage_df, join_df, filter_df, formula_df)
-        if ai_available:
-            sql_steps = [
-                step for step in (plan.implementation_plan + plan.filter_parameter_plan)
-                if step.power_bi_layer in {"Source SQL", "Mapping Table"}
-            ]
-            if sql_steps:
-                st.markdown("---")
-                st.markdown("#### AI-flagged SQL-layer items")
-                for step in sql_steps:
-                    _render_plan_step(step, source_df)
 
-    with tabs[2]:
+    with pq_tab:
         render_power_query_inspector(report_row)
-        if ai_available:
-            pq_steps = [
-                step for step in (plan.data_preparation + plan.implementation_plan)
-                if step.power_bi_layer == "Power Query"
-            ]
-            if pq_steps:
-                st.markdown("---")
-                st.markdown("#### AI-flagged Power Query steps")
-                for step in pq_steps:
-                    _render_plan_step(step, source_df)
 
-    with tabs[3]:
-        render_calculations_mappings_inspector(formula_df, mapping_df)
-        if ai_available and plan.calculation_plan:
-            st.markdown("---")
-            st.markdown("#### AI-assisted calculation translations")
-            for step in plan.calculation_plan:
-                _render_plan_step(step, source_df)
-
-    with tabs[4]:
-        render_joins_filters_combined(join_df, filter_df, report_row)
-        if ai_available:
-            risk_steps = [
-                step for step in plan.filter_parameter_plan
-                if step.power_bi_layer not in {"Source SQL", "Mapping Table"}
-            ]
-            if risk_steps:
-                st.markdown("---")
-                st.markdown("#### AI risk notes on filters/joins")
-                for step in risk_steps:
-                    _render_plan_step(step, source_df)
-
-    with tabs[5]:
+    with model_dax_tab:
         render_data_model_and_dax_inspector(report_row, source_df, mapping_df, field_df, formula_df)
-        if ai_available:
-            dax_steps = [
-                step for step in (plan.calculation_plan + plan.implementation_plan)
-                if step.power_bi_layer in {"DAX Measure", "Calculated Column", "Semantic Model"}
-            ]
-            if dax_steps:
-                st.markdown("---")
-                st.markdown("#### AI-suggested model/DAX items")
-                for step in dax_steps:
-                    _render_plan_step(step, source_df)
 
-    with tabs[6]:
+    with visual_tab:
         render_visuals_inspector(report_row, final_df, field_df)
-        if ai_available and plan.page_recommendations:
-            st.markdown("---")
-            st.markdown("#### AI page/visual suggestions")
-            for step in plan.page_recommendations:
-                _render_plan_step(step, source_df)
 
-    with tabs[7]:
-        if ai_available:
-            if not plan.manual_review_items:
-                st.success("No manual review items flagged.")
-            else:
-                for idx, item in enumerate(plan.manual_review_items, start=1):
-                    st.warning(f"{idx}. {item}")
-            if plan.limitations:
-                st.caption("Limitations:")
-                for lim in plan.limitations:
-                    st.caption(f"• {lim}")
-        else:
-            st.info("Generate AI Insights above to see manual review items.")
-
-    with tabs[8]:
+    with validation_tab:
         render_validation_checklist(report_row, join_df, final_df, drilldown_df)
-        if ai_available and plan.validation_checks:
-            st.markdown("---")
-            st.markdown("#### AI-suggested validation checks")
-            for idx, check in enumerate(plan.validation_checks, start=1):
-                st.write(f"{idx}. {check}")
 
-                
+
+
 def render_output_drilldowns_combined(report_row, final_df, drilldown_df, lineage_df):
     render_drilldown_output_inspector(report_row, final_df, drilldown_df, lineage_df)
 
