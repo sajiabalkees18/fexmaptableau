@@ -129,9 +129,8 @@ TABLE_DB_MAPPING_HEADERS = [
 ]
 TABLE_DB_MAPPING_WIDTHS = [40, 40, 20, 55, 55, 80]
 
-# ============================================================
-# AI Build Plan - Pydantic schema (hybrid rule-based + AI system)
-# ============================================================
+
+# AI Build Plan 
 
 Classification = Literal[
     "confirmed",
@@ -243,10 +242,8 @@ def strip_unverified_steps(plan: BuildPlan, allowed_sources: set, allowed_fields
     plan.page_recommendations = clean_section(plan.page_recommendations)
     return plan
 
+#  Rule-based one
 
-# ============================================================
-# Tier 0: Rule-based, zero-AI-cost translation
-# ============================================================
 
 def generate_decode_dax_switch(source_field, derived_field, pairs, final_table):
     lines = [f"{derived_field} =", "SWITCH (", "    TRUE(),"]
