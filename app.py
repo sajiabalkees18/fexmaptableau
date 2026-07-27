@@ -140,18 +140,17 @@ Classification = Literal[
     "manual_review",
 ]
 
-PowerBILayer = Literal[
-    "Source SQL",
-    "Power Query",
-    "Mapping Table",
-    "Semantic Model",
-    "DAX Measure",
-    "Calculated Column",
+CognosLayer = Literal[
+    "Data Source Query",
+    "Framework Manager Query Subject",
+    "Data Module",
+    "Merged Query",
+    "Calculation",
     "Report Filter",
-    "Slicer",
-    "Visual",
+    "Prompt",
+    "List/Crosstab/Chart",
     "Drill-through",
-    "Paginated Report",
+    "Burst Report",
     "Manual Review",
 ]
 
@@ -160,7 +159,7 @@ class PlanStep(BaseModel):
     step_number: int = Field(ge=1)
     title: str
     action: str
-    power_bi_layer: PowerBILayer
+    cognos_layer: CognosLayer          
     classification: Classification
     reason: str
     referenced_sources: list[str] = Field(default_factory=list)
@@ -245,14 +244,14 @@ def strip_unverified_steps(plan: BuildPlan, allowed_sources: set, allowed_fields
 #  Rule-based one
 
 
-def generate_decode_dax_switch(source_field, derived_field, pairs, final_table):
-    lines = [f"{derived_field} =", "SWITCH (", "    TRUE(),"]
+def generate_decode_case_expression(source_field, derived_field, pairs, final_table):
+    lines = [f"-- Cognos calculation: {derived_field}", "CASE"]
     for source_value, mapped_value in pairs:
-        safe_source = source_value.replace('"', '""')
-        safe_mapped = mapped_value.replace('"', '""')
-        lines.append(f'    {final_table}[{source_field}] = "{safe_source}", "{safe_mapped}",')
-    lines.append('    "Unmapped"')
-    lines.append(")")
+        safe_source = source_value.replace("'", "''")
+        safe_mapped = mapped_value.replace("'", "''")
+        lines.append(f"    WHEN [{final_table}].[{source_field}] = '{safe_source}' THEN '{safe_mapped}'")
+    lines.append("    ELSE 'Unmapped'")
+    lines.append("END")
     return '\n'.join(lines)
 
 
@@ -265,25 +264,17 @@ def generate_decode_lookup_table_csv(source_field, derived_field, pairs):
     return '\n'.join(lines)
 
 
-def generate_decode_power_query_merge_step(source_field, derived_field, lookup_table_name):
+def generate_decode_fm_merge_step(source_field, derived_field, lookup_table_name):
     return (
-        f"let\n"
-        f"    Source = <PreviousStepName>,\n"
-        f"    MergedWithLookup = Table.NestedJoin(\n"
-        f"        Source, {{\"{source_field}\"}},\n"
-        f"        {lookup_table_name}, {{\"{source_field}\"}},\n"
-        f"        \"{lookup_table_name}\", JoinKind.LeftOuter\n"
-        f"    ),\n"
-        f"    #\"Expanded {derived_field}\" = Table.ExpandTableColumn(\n"
-        f"        MergedWithLookup, \"{lookup_table_name}\",\n"
-        f"        {{\"{derived_field}\"}}, {{\"{derived_field}\"}}\n"
-        f"    )\n"
-        f"in\n"
-        f"    #\"Expanded {derived_field}\""
+        f"-- Framework Manager / Data Module setup for {lookup_table_name}\n"
+        f"1. Import {lookup_table_name} as a query subject / data module table.\n"
+        f"2. Create a relationship: main table.{source_field} = {lookup_table_name}.{source_field}\n"
+        f"3. Expose {lookup_table_name}.{derived_field} as a query item for reports to consume.\n"
+        f"   (Alternative: build it as a Merged Query in Cognos Query Studio/Report Studio "
+        f"if you cannot modify the Framework Manager model.)"
     )
 
-
-def build_decode_migration_pack(mapping_df, final_table_name, switch_threshold=60):
+def build_decode_migration_pack(mapping_df, final_table_name, case_threshold=60):
     packs = []
     if mapping_df is None or mapping_df.empty:
         return packs
@@ -294,14 +285,14 @@ def build_decode_migration_pack(mapping_df, final_table_name, switch_threshold=6
         derived_field = first['Derived Field']
         pairs = [(r['Source Value'], r['Mapped Value']) for _, r in group.iterrows()]
 
-        if len(pairs) <= switch_threshold:
+        if len(pairs) <= case_threshold:
             packs.append({
                 'mapping_table_name': table_name,
                 'source_field': source_field,
                 'derived_field': derived_field,
                 'pair_count': len(pairs),
-                'recommended_approach': 'DAX SWITCH (inline)',
-                'code': generate_decode_dax_switch(source_field, derived_field, pairs, final_table_name),
+                'recommended_approach': 'Cognos CASE calculation (inline)',
+                'code': generate_decode_case_expression(source_field, derived_field, pairs, final_table_name),
             })
         else:
             lookup_name = f"lkp_{sql_identifier(derived_field, 'lookup')}"
@@ -310,9 +301,9 @@ def build_decode_migration_pack(mapping_df, final_table_name, switch_threshold=6
                 'source_field': source_field,
                 'derived_field': derived_field,
                 'pair_count': len(pairs),
-                'recommended_approach': f'Power Query lookup table ({lookup_name})',
+                'recommended_approach': f'Framework Manager / Data Module lookup table ({lookup_name})',
                 'lookup_csv': generate_decode_lookup_table_csv(source_field, derived_field, pairs),
-                'merge_code': generate_decode_power_query_merge_step(source_field, derived_field, lookup_name),
+                'merge_code': generate_decode_fm_merge_step(source_field, derived_field, lookup_name),
             })
 
     return packs
@@ -368,7 +359,7 @@ def detect_manual_if_chain_lookup(define_fields, min_branches=5):
                     'suggestion': (
                         'This is functionally a lookup table written as IF/ELSE. '
                         'Consider converting to a DECODE (auto-translated by the rule engine) '
-                        'or directly to a Power BI lookup table.'
+                        'or directly to a Framework Manager/Data Module lookup table.'
                     ),
                 })
     return results
@@ -396,7 +387,7 @@ def build_rule_findings(parsed, mapping_df, final_table_name):
             'type': 'positional_date',
             'contributing_fields': date_idiom['contributing_fields'],
             'reassembly_field': date_idiom['reassembly_field'],
-            'recommendation': 'Convert positional date-string parsing into a typed Date column in Power Query.',
+            'recommendation': 'Convert positional date-string parsing into a typed Date query item in Framework Manager / Data Module.',
             'confidence': 90 if date_idiom['confidence'] == 'Medium' else 70,
         })
 
@@ -456,8 +447,8 @@ def setup_sheet(ws, headers, widths):
 
 def blank_llm_translation(status='Not requested'):
     return {
-        'suggested_power_bi_type': '',
-        'suggested_power_bi_expression_action': '',
+        'suggested_cognos_type': '',
+        'suggested_cognos_expression_action': '',
         'llm_notes': '',
         'needs_manual_review': 'Yes' if status != 'Not requested' else '',
         'review_reason': status,
@@ -513,33 +504,34 @@ def translate_expression_with_llm(client, model, expression_type, expression, co
     if cache_key in cache:
         return cache[cache_key]
 
+
     prompt = f"""
-You translate WebFOCUS migration logic into Power BI guidance.
+You translate WebFOCUS migration logic into IBM Cognos Analytics guidance.
 
 Return only valid JSON with these exact keys:
-suggested_power_bi_type
-suggested_power_bi_expression_action
+suggested_cognos_type
+suggested_cognos_expression_action
 llm_notes
 needs_manual_review
 review_reason
 confidence
 
 Rules:
-- The value for suggested_power_bi_expression_action must be one plain multiline string.
-- Do not return suggested_power_bi_expression_action as a JSON array, Python list, bullet list, or numbered list.
-- If there are multiple calculated columns, format them in one multiline string like:
+- The value for suggested_cognos_expression_action must be one plain multiline string.
+- Do not return suggested_cognos_expression_action as a JSON array, Python list, bullet list, or numbered list.
+- If there are multiple calculated fields, format them in one multiline string like:
   PROFIT =
-  SALES[SALES_AMOUNT] - SALES[COST_AMOUNT]
+  [SALES].[SALES_AMOUNT] - [SALES].[COST_AMOUNT]
 
   SALES_LABEL =
-  SALES[REGION] & " - " & SALES[PRODUCT_CATEGORY]
-- Prefer DAX calculated column for row-level DEFINE/COMPUTE logic.
-- Prefer DAX measure only when aggregation context is clearly needed.
-- Prefer Power Query M for source shaping, filters before load, joins, merges, and cleanup.
-- For JOIN or MATCH, explain the likely Power Query merge or Power BI relationship approach.
+  [SALES].[REGION] || ' - ' || [SALES].[PRODUCT_CATEGORY]
+- Prefer a Framework Manager calculated query item for reusable, row-level DEFINE/COMPUTE logic.
+- Prefer a report-level Cognos calculation only when the logic is specific to one report/page.
+- Prefer Framework Manager/Data Module relationships or a Cognos Merged Query for source shaping, joins, merges, and cleanup.
+- For JOIN or MATCH, explain the likely Framework Manager relationship or Cognos Merged Query approach.
 - For filters and joins, the suggested output may be an action, not a formula.
-- Keep table and column names as placeholders when the exact Power BI model name is unknown.
-- Be honest about uncertainty. The result is a migration suggestion, not final production code.
+- Keep query subject/query item names as placeholders when the exact Cognos model name is unknown.
+- Be honest about uncertainty. The result is a migration suggestion, not final production content.
 - Set needs_manual_review to "Yes".
 - Set confidence to High, Medium, or Low.
 
@@ -557,11 +549,11 @@ Raw WebFOCUS expression:
         )
         data = parse_llm_json(response.output_text)
         result = {
-            'suggested_power_bi_type': normalize_llm_text(data.get('suggested_power_bi_type', '')),
-            'suggested_power_bi_expression_action': normalize_llm_text(data.get('suggested_power_bi_expression_action', '')),
+            'suggested_cognos_type': normalize_llm_text(data.get('suggested_cognos_type', '')),
+            'suggested_cognos_expression_action': normalize_llm_text(data.get('suggested_cognos_expression_action', '')),
             'llm_notes': normalize_llm_text(data.get('llm_notes', '')),
             'needs_manual_review': normalize_llm_text(data.get('needs_manual_review', 'Yes')) or 'Yes',
-            'review_reason': normalize_llm_text(data.get('review_reason', '')) or 'Review before using in Power BI.',
+            'review_reason': normalize_llm_text(data.get('review_reason', '')) or 'Review before using in Cognos.',
             'confidence': normalize_llm_text(data.get('confidence', '')),
         }
     except Exception as e:
@@ -633,8 +625,8 @@ def apply_llm_translations(parsed_results, llm_options):
 
 
 def _numeric_measure_candidates(field_df):
-    """Reuses the same value-field heuristic as the rule-based DAX inspector,
-    so the AI payload and the rule-based fallback stay consistent."""
+    """Reuses the same value-field heuristic as the rule-based calculation
+    inspector, so the AI payload and the rule-based fallback stay consistent."""
     candidates = []
     if field_df is None or field_df.empty:
         return candidates
@@ -768,11 +760,21 @@ def build_ai_build_plan_payload(report_row, source_df, lineage_df, join_df, filt
     }
 
 
-
-AI_BUILD_PLAN_SYSTEM_PROMPT = """You are a senior BI migration engineer converting one parsed WebFOCUS report to Power BI.
+AI_BUILD_PLAN_SYSTEM_PROMPT = """You are a senior BI migration engineer converting one parsed WebFOCUS report to IBM Cognos Analytics.
 The input contains FEX-derived report logic only (no verified database primary keys, cardinality, table grain,
 or complete relationships). rule_findings, if present in the input, are deterministic and authoritative - never
 re-derive or contradict them.
+
+Cognos target concepts to use:
+- Framework Manager / Data Module: where source tables, relationships, and reusable query subjects/items live.
+- Query Subject / Query Item: Framework Manager modeled tables/columns.
+- Merged Query: combining two data sources at the report level when no Framework Manager relationship exists.
+- Calculation: a report-level or model-level derived value (equivalent to WebFOCUS DEFINE/COMPUTE).
+- Prompt: equivalent to a WebFOCUS parameter (&VARIABLE); used for filters the user provides at run time.
+- Report Filter (detail or summary filter): equivalent to WebFOCUS WHERE/IF.
+- List/Crosstab/Chart: the visual object in a Cognos report.
+- Drill-through: equivalent to a WebFOCUS drilldown/URL link between reports.
+- Burst Report: equivalent to distributing/segmenting a WebFOCUS scheduled output by a key field.
 
 Rules:
 1. Use only tables, sources, fields, and calculations present in the input. Never invent a table, field,
@@ -791,7 +793,7 @@ Return JSON with exactly these keys:
                       "complexity_level": "Very Small|Small|Medium|Large|Very Complex",
                       "metadata_level": "fex_only", "overall_confidence": 0},
   "implementation_plan": [{"step_number": 1, "title": "", "action": "",
-                            "power_bi_layer": "Source SQL|Power Query|Mapping Table|Semantic Model|DAX Measure|Calculated Column|Report Filter|Slicer|Visual|Drill-through|Paginated Report|Manual Review",
+                            "cognos_layer": "Data Source Query|Framework Manager Query Subject|Data Module|Merged Query|Calculation|Report Filter|Prompt|List/Crosstab/Chart|Drill-through|Burst Report|Manual Review",
                             "classification": "confirmed|rule_based|inferred|suggested|manual_review",
                             "reason": "", "referenced_sources": [], "referenced_fields": [],
                             "confidence": 0, "manual_validation": null}],
@@ -809,40 +811,31 @@ Every entry in high_risk_joins must appear in filter_parameter_plan or implement
 cardinality). Every entry in unresolved_formulas must get exactly one calculation_plan step.
 """
 
-VALID_POWER_BI_LAYERS = {
-    "Source SQL", "Power Query", "Mapping Table", "Semantic Model",
-    "DAX Measure", "Calculated Column", "Report Filter", "Slicer",
-    "Visual", "Drill-through", "Paginated Report", "Manual Review",
+VALID_COGNOS_LAYERS = {
+    "Data Source Query", "Framework Manager Query Subject", "Data Module",
+    "Merged Query", "Calculation", "Report Filter", "Prompt",
+    "List/Crosstab/Chart", "Drill-through", "Burst Report", "Manual Review",
 }
 
-# Priority order when the model returns a combined value like "Source SQL|Power Query" -
-# pick the first one that appears in the combined string, in this precedence order.
 _LAYER_PRECEDENCE = [
-    "Power Query", "Source SQL", "Mapping Table", "Semantic Model",
-    "DAX Measure", "Calculated Column", "Report Filter", "Slicer",
-    "Visual", "Drill-through", "Paginated Report", "Manual Review",
+    "Merged Query", "Data Source Query", "Framework Manager Query Subject", "Data Module",
+    "Calculation", "Report Filter", "Prompt",
+    "List/Crosstab/Chart", "Drill-through", "Burst Report", "Manual Review",
 ]
 
-
-def _coerce_power_bi_layer(value):
-    if value in VALID_POWER_BI_LAYERS:
+def _coerce_cognos_layer(value):
+    if value in VALID_COGNOS_LAYERS:
         return value
-    # Model combined two or more valid values, e.g. "Source SQL|Power Query"
-    # or "DAX Measure|Calculated Column" - pick one deterministically.
     parts = re.split(r'[|/,]', str(value))
-    parts = [p.strip() for p in parts if p.strip() in VALID_POWER_BI_LAYERS]
+    parts = [p.strip() for p in parts if p.strip() in VALID_COGNOS_LAYERS]
     if parts:
         for preferred in _LAYER_PRECEDENCE:
             if preferred in parts:
                 return preferred
         return parts[0]
-    return "Manual Review"  # unrecognized value entirely - safest fallback
+    return "Manual Review"
 
-
-def normalize_power_bi_layers(raw):
-    """Fixes cases where the model returns a combined power_bi_layer value
-    (e.g. 'Source SQL|Power Query') instead of picking one valid Literal,
-    before Pydantic validation runs."""
+def normalize_cognos_layers(raw):
     section_keys = [
         'implementation_plan', 'data_preparation', 'calculation_plan',
         'filter_parameter_plan', 'page_recommendations',
@@ -852,9 +845,10 @@ def normalize_power_bi_layers(raw):
         if not isinstance(steps, list):
             continue
         for step in steps:
-            if isinstance(step, dict) and 'power_bi_layer' in step:
-                step['power_bi_layer'] = _coerce_power_bi_layer(step['power_bi_layer'])
+            if isinstance(step, dict) and 'cognos_layer' in step:
+                step['cognos_layer'] = _coerce_cognos_layer(step['cognos_layer'])
     return raw
+
 
 _COMPLEXITY_ALIASES = {'High': 'Very Complex', 'Low': 'Small'}
 
@@ -906,7 +900,7 @@ def generate_ai_build_plan(client, model, payload):
             )
             return None, f'Model did not return parseable JSON{reason}. Raw response (truncated): {last_raw_text[:500]}'
 
-        raw = normalize_power_bi_layers(raw)
+        raw = normalize_cognos_layers(raw)
 
         try:
             plan = BuildPlan.model_validate(raw)
@@ -982,7 +976,7 @@ def _render_plan_step(step, source_df):
     level_map = {'confirmed': 'ok', 'rule_based': 'ok', 'inferred': 'medium', 'suggested': 'medium', 'manual_review': 'high'}
     level = level_map.get(step.classification, 'medium')
     with st.container(border=True):
-        st.markdown(f"**{step.title}** — {step.power_bi_layer}")
+        st.markdown(f"**{step.title}** — {step.cognos_layer}")
         st.markdown(
             f"{badge(step.classification.replace('_', ' ').title(), level)} "
             f"{badge(f'Confidence: {step.confidence}%')}",
@@ -997,11 +991,12 @@ def _render_plan_step(step, source_df):
             st.warning(step.manual_validation)
 
 
-def build_power_query_build_order(lineage_df, plan):
+def build_cognos_prep_build_order(lineage_df, plan):
     """Combines the HOLD chain's real execution order (from lineage_df) with
-    the AI plan's Power Query steps, so the report maker gets one numbered
-    sequence matching exactly the order they'd click 'Add Step' in Power
-    Query - instead of hunting through separate Data Prep/Calculation cards."""
+    the AI plan's Framework Manager / Data Module steps, so the report maker
+    gets one numbered sequence matching the order they'd build query subjects
+    or Data Module steps - instead of hunting through separate Data Prep/
+    Calculation cards."""
     ordered_stages = []
 
     if lineage_df is not None and not lineage_df.empty:
@@ -1018,11 +1013,11 @@ def build_power_query_build_order(lineage_df, plan):
             })
 
     if plan is not None:
-        pq_steps = [
+        prep_steps = [
             step for step in (plan.data_preparation + plan.calculation_plan + plan.filter_parameter_plan)
-            if step.power_bi_layer == "Power Query"
+            if step.cognos_layer in {"Merged Query", "Framework Manager Query Subject", "Data Module"}
         ]
-        for step in pq_steps:
+        for step in prep_steps:
             matched = False
             for stage in ordered_stages:
                 refs = set(step.referenced_sources) | set(step.referenced_fields)
@@ -1044,14 +1039,14 @@ def build_power_query_build_order(lineage_df, plan):
     return ordered_stages
 
 
-def render_power_query_build_order(lineage_df, plan):
-    stages = build_power_query_build_order(lineage_df, plan)
+def render_cognos_prep_build_order(lineage_df, plan):
+    stages = build_cognos_prep_build_order(lineage_df, plan)
     if not stages:
         st.info("No staging steps detected for this report - it likely reads directly from source with no HOLD chain.")
         return
 
     st.markdown(
-        "Build these as Power Query **Applied Steps in this exact order**. "
+        "Build these as **Framework Manager query subjects / Data Module steps, in this exact order**. "
         "Each stage below corresponds to one WebFOCUS HOLD table, in the sequence it was originally computed."
     )
 
@@ -1073,7 +1068,7 @@ def render_ai_build_plan(report_row, source_df, lineage_df, join_df, filter_df, 
     st.markdown(
         "Generates a **hybrid rule-based + AI** build plan: DECODE tables and structural idioms are "
         "translated deterministically (no AI, no cost), and one AI call organizes the remaining judgment "
-        "calls - JOIN risk, novel formulas, and page/visual suggestions."
+        "calls - merge/relationship risk, novel formulas, and page/visual suggestions for **Cognos Analytics**."
     )
 
     final_table_name = final_df.iloc[0]['Recommended Final Dataset'] if final_df is not None and not final_df.empty else 'final_table'
@@ -1086,11 +1081,11 @@ def render_ai_build_plan(report_row, source_df, lineage_df, join_df, filter_df, 
         with st.container(border=True):
             st.markdown(f"**{item['mapping_table_name']}** ({item['pair_count']} pairs) → {item['recommended_approach']}")
             if 'code' in item:
-                st.code(item['code'], language='DAX')
+                st.code(item['code'], language='sql')
             if 'lookup_csv' in item:
                 st.caption("Lookup table CSV:")
                 st.code(item['lookup_csv'], language='text')
-                st.caption("Merge step:")
+                st.caption("Framework Manager / Data Module setup:")
                 st.code(item['merge_code'], language='text')
 
     st.markdown("---")
@@ -1140,7 +1135,7 @@ def render_ai_build_plan(report_row, source_df, lineage_df, join_df, filter_df, 
 
     tabs = st.tabs(["Build Order", "Implementation Steps", "Data Prep", "Calculations", "Filters/Joins", "Pages", "Validation", "Manual Review"])
     with tabs[0]:
-        render_power_query_build_order(lineage_df, plan)
+        render_cognos_prep_build_order(lineage_df, plan)
 
     with tabs[1]:
         if not plan.implementation_plan:
@@ -1187,7 +1182,6 @@ def render_ai_build_plan(report_row, source_df, lineage_df, join_df, filter_df, 
             st.caption("Limitations:")
             for lim in plan.limitations:
                 st.caption(f"• {lim}")
-
 
 
 def normalize_program_name(value):
@@ -1416,54 +1410,54 @@ def classify_formula(formula):
 
 def suggest_formula_rebuild(formula_type):
     if 'Decode/Mapping' in formula_type:
-        return 'Use Power Query conditional column, lookup table merge, or DAX SWITCH.'
+        return 'Use a Framework Manager/Data Module lookup (merged query subject) or a Cognos CASE calculation.'
     if 'Conditional IF' in formula_type:
-        return 'Use DAX IF/SWITCH or Power Query conditional column.'
+        return 'Use a Cognos report or Framework Manager CASE/IF calculation.'
     if 'Concatenation/String' in formula_type:
-        return 'Use DAX text functions or Power Query text transformations.'
+        return 'Use Cognos string functions (concatenation operator, substring(), trim()) in a calculation.'
     if 'Arithmetic' in formula_type:
-        return 'Use a DAX calculated column/measure or Power Query custom column.'
+        return 'Use a Framework Manager calculated query item or a report-level Cognos calculation.'
     if 'Parameter-based' in formula_type:
-        return 'Use Power BI parameters, slicers, or dynamic M query parameters.'
+        return 'Use a Cognos prompt (parameter) with a prompt page, or a macro.'
     if 'Date/Time' in formula_type:
-        return 'Use Power Query date functions or DAX date/time functions.'
-    return 'Review expression and rebuild as DAX or Power Query M.'
+        return 'Use Cognos date/time functions (e.g. _add_days, extract, _days_between) in a calculation.'
+    return 'Review expression and rebuild as a Framework Manager or report-level Cognos calculation.'
 
 
 def suggest_filter_rebuild(expr):
     if extract_parameters(expr):
-        return 'Use Power BI parameters, slicers, or filter pane logic.'
-    return 'Use report/page filters, visual filters, or Power Query row filters.'
-
+        return 'Use a Cognos prompt (parameter), prompt page, or macro (#prompt()#).'
+    return 'Use a Cognos detail/summary filter, or a Framework Manager/Data Module filter if it should always apply.'
 
 def suggest_output_format(fmt):
     fmt = str(fmt or '').upper()
     if fmt in {'HTML', 'HTMTABLE', 'HTMLCSS'}:
-        return 'Power BI report page or published app.'
+        return 'Cognos report viewed in HTML (Cognos Viewer) or a portal tab.'
     if fmt in {'PDF'}:
-        return 'Power BI export to PDF or paginated report.'
+        return 'Cognos report run or scheduled with PDF output.'
     if fmt in {'XLSX', 'EXL2K', 'EXCEL', 'CSV', 'ALPHA', 'DFIX'}:
-        return 'Power BI export data, Power Query output, or paginated report export.'
+        return 'Cognos report exported to Excel/CSV, or delivered as a Cognos Data Set.'
     if fmt in {'FOCUS', 'HOLD'}:
-        return 'Power Query staging table/dataflow or semantic model table.'
-    return 'Map to Power BI report, export, or dataflow based on usage.'
+        return 'Framework Manager/Data Module staging query subject or table.'
+    return 'Map to a Cognos report, export, or data module based on usage.'
 
 
-def suggest_join_power_bi_action(from_table, from_key, join_mode, to_table, to_key):
-    from_ref = f"{from_table}[{from_key}]" if from_table and from_key else "FROM_TABLE[FROM_KEY]"
-    to_ref = f"{to_table}[{to_key}]" if to_table and to_key else "TO_TABLE[TO_KEY]"
+
+def suggest_join_cognos_action(from_table, from_key, join_mode, to_table, to_key):
+    from_ref = f"{from_table}.{from_key}" if from_table and from_key else "FROM_TABLE.FROM_KEY"
+    to_ref = f"{to_table}.{to_key}" if to_table and to_key else "TO_TABLE.TO_KEY"
 
     action = (
-        f"Create relationship:\n{from_ref} -> {to_ref}\n\n"
-        f"Alternative: Power Query Merge {from_table or 'FROM_TABLE'} with {to_table or 'TO_TABLE'} "
-        f"on {from_key or 'FROM_KEY'} = {to_key or 'TO_KEY'} if columns from {to_table or 'TO_TABLE'} "
-        f"must be physically added before reporting."
+        f"Create Framework Manager / Data Module relationship:\n{from_ref} -> {to_ref}\n\n"
+        f"Alternative: use a Cognos Merged Query joining {from_table or 'FROM_TABLE'} with "
+        f"{to_table or 'TO_TABLE'} on {from_key or 'FROM_KEY'} = {to_key or 'TO_KEY'} if you "
+        f"cannot modify the Framework Manager/Data Module model."
     )
 
     if str(join_mode or '').upper() == 'JOIN TO ALL':
         action += (
             "\n\nWebFOCUS TO ALL suggests multi-row matching may exist. Review key uniqueness, "
-            "cardinality, and filter direction before implementing."
+            "cardinality, and query behavior before implementing in Framework Manager or the Merged Query."
         )
 
     return action
@@ -1471,11 +1465,11 @@ def suggest_join_power_bi_action(from_table, from_key, join_mode, to_table, to_k
 
 def suggest_join_review_reason(join_mode):
     if str(join_mode or '').upper() == 'JOIN TO ALL':
-        return 'JOIN TO ALL can imply one-to-many or many-to-one behavior. Confirm key uniqueness, cardinality, and filter direction.'
-    return 'Confirm whether this should be a model relationship or a Power Query merge, and verify key uniqueness/cardinality.'
+        return 'JOIN TO ALL can imply one-to-many or many-to-one behavior. Confirm key uniqueness, cardinality, and query behavior in Framework Manager/Cognos.'
+    return 'Confirm whether this should be a Framework Manager relationship or a Cognos Merged Query, and verify key uniqueness/cardinality.'
 
 
-def suggest_match_power_bi_action(first_table, to_tables, keys, hold):
+def suggest_match_cognos_action(first_table, to_tables, keys, hold):
     table_text = ', '.join([t for t in [first_table, to_tables] if t])
     key_text = keys or 'matched key fields'
     hold_text = f" Output HOLD table: {hold}." if hold else ''
@@ -1483,8 +1477,8 @@ def suggest_match_power_bi_action(first_table, to_tables, keys, hold):
     return (
         f"MATCH FILE creates a combined/intermediate result from {table_text} using {key_text}."
         f"{hold_text}\n\n"
-        "Rebuild as a Power Query staging query or dataflow. Review OLD/NEW/AFTER/MORE behavior "
-        "manually before choosing merge vs append."
+        "Rebuild as a Framework Manager staging query subject or a Cognos Merged Query. Review "
+        "OLD/NEW/AFTER/MORE behavior manually before choosing merge vs. append (Union Query)."
     )
 
 
@@ -1581,7 +1575,7 @@ def extract_filter_parameter_mapping(text, defined_names):
             'expression': expr,
             'parameters': extract_parameters(expr),
             'fields': extract_candidate_fields(expr, defined_names),
-            'power_bi': suggest_filter_rebuild(expr),
+            'cognos_guidance': suggest_filter_rebuild(expr),
         })
 
     parameter_rows = []
@@ -1597,7 +1591,7 @@ def extract_filter_parameter_mapping(text, defined_names):
             'expression': param,
             'parameters': [param],
             'fields': [],
-            'power_bi': 'Create a Power BI parameter, slicer, or dynamic M query parameter.',
+            'cognos_guidance': 'Create a Cognos prompt (parameter) or macro.',
         })
 
     return rows + parameter_rows
@@ -1644,7 +1638,7 @@ def extract_output_formats(text):
                 'command': command,
                 'output_name': output_name,
                 'format': fmt,
-                'power_bi': suggest_output_format(fmt),
+                'cognos_guidance': suggest_output_format(fmt),
             })
 
     for fmt_match in re.finditer(r'\bFORMAT\s+([A-Za-z0-9_]+)', text, re.IGNORECASE):
@@ -1660,7 +1654,7 @@ def extract_output_formats(text):
                 'command': 'FORMAT',
                 'output_name': '',
                 'format': fmt,
-                'power_bi': suggest_output_format(fmt),
+                'cognos_guidance': suggest_output_format(fmt),
             })
 
     deduped = []
@@ -1700,9 +1694,9 @@ def extract_join_match_mapping(text):
             'to_key': to_key,
             'output_hold': '',
             'raw_statement': raw_stmt,
-            'power_bi': 'Use model relationship or Power Query merge; TO ALL usually maps to one-to-many/many-to-one relationship behavior.',
-            'suggested_power_bi_type': 'Model relationship / Power Query merge',
-            'suggested_power_bi_expression_action': suggest_join_power_bi_action(
+            'cognos_guidance': 'Use a Framework Manager relationship or Cognos Merged Query; TO ALL usually maps to one-to-many/many-to-one relationship behavior.',
+            'suggested_cognos_type': 'Framework Manager relationship / Cognos Merged Query',
+            'suggested_cognos_expression_action': suggest_join_cognos_action(
                 from_table,
                 from_key,
                 join_type,
@@ -1739,9 +1733,9 @@ def extract_join_match_mapping(text):
             'to_key': ', '.join(keys),
             'output_hold': hold,
             'raw_statement': normalize_expression(match.group(0)),
-            'power_bi': 'Use Power Query append/merge or model relationships depending on MATCH logic and AFTER/MORE usage.',
-            'suggested_power_bi_type': 'Power Query staging query / dataflow',
-            'suggested_power_bi_expression_action': suggest_match_power_bi_action(
+            'cognos_guidance': 'Use a Cognos Merged Query/Union or Framework Manager relationships depending on MATCH logic and AFTER/MORE usage.',
+            'suggested_cognos_type': 'Framework Manager staging query subject / Cognos Merged Query',
+            'suggested_cognos_expression_action': suggest_match_cognos_action(
                 first_table,
                 ', '.join(dict.fromkeys(all_tables[1:])),
                 ', '.join(keys),
@@ -1791,7 +1785,7 @@ def extract_drilldowns(text):
                 'target_report': target,
                 'parameter': ', '.join(params),
                 'fields': ', '.join(fields[:8]),
-                'power_bi_replacement': 'Power BI drillthrough page or page navigation button',
+                'cognos_replacement': 'Cognos drill-through definition or report link',
                 'review': 'Confirm target report, passed parameter fields, and expected navigation behavior.',
             })
 
@@ -1830,11 +1824,11 @@ def extract_source_inventory(parsed):
         layer = suggested_stage_name('stg', source)
 
         if source_type in {'CSV', 'Excel', 'Flat file', 'File'}:
-            action = f"Create Power Query source query {layer} from the FILEDEF path."
+            action = f"Create a Framework Manager/Data Module source query subject {layer} from the FILEDEF path."
         elif source_type == 'Database / synonym':
-            action = f"Create Power Query or SQL source query {layer} from the database/synonym reference."
+            action = f"Create a Framework Manager/Data Module or SQL source query subject {layer} from the database/synonym reference."
         else:
-            action = f"Create Power Query staging query {layer}; confirm the synonym's physical source."
+            action = f"Create a Framework Manager staging query subject {layer}; confirm the synonym's physical source."
 
         if not raw_reference:
             action += " FILEDEF was not found, so validate the physical source manually."
@@ -1843,8 +1837,8 @@ def extract_source_inventory(parsed):
             'Source Name': source,
             'Detected Source Type': source_type,
             'FILEDEF / Raw Source Reference': raw_reference,
-            'Suggested Power BI Layer': layer,
-            'Suggested Power BI Action': action,
+            'Suggested Cognos Layer': layer,
+            'Suggested Cognos Action': action,
             'Notes': 'Intermediate HOLD table' if is_hold_like_table(source, parsed.get('hold_names')) else 'Original report source',
         })
 
@@ -1942,8 +1936,8 @@ def extract_hold_lineage(text, parsed):
             'Key Fields / BY / ACROSS': f"{join['from_key']} = {join['to_key']}",
             'Formulas Created': '',
             'Filters Applied': '',
-            'Power BI Table Suggestion': '',
-            'Power BI Action': join.get('suggested_power_bi_expression_action', ''),
+            'Cognos Table Suggestion': '',
+            'Cognos Action': join.get('suggested_cognos_expression_action', ''),
             'Needs Manual Review': join.get('needs_manual_review', 'Yes'),
         })
         step_no += 1
@@ -1969,19 +1963,19 @@ def extract_hold_lineage(text, parsed):
         formulas = extract_block_formulas(block)
         filters = extract_block_filters(block)
         table_prefix = 'final' if output_role == 'Final Report Dataset' else 'stg'
-        power_bi_table = suggested_stage_name(table_prefix, output or source)
+        cognos_table = suggested_stage_name(table_prefix, output or source)
         action_parts = []
 
         if output_role in {'Intermediate HOLD', 'Default HOLD'}:
-            action_parts.append('Create this as a Power Query staging query/dataflow step.')
+            action_parts.append('Create this as a Framework Manager staging query subject / Data Module step.')
         else:
-            action_parts.append('Use this as the final semantic model table or visual dataset.')
+            action_parts.append('Use this as the final query subject or report dataset.')
         if measures:
             action_parts.append(f"Rebuild SUM/PRINT fields: {measures}.")
         if keys:
             action_parts.append(f"Keep grouping/category fields: {keys}.")
         if filters:
-            action_parts.append('Apply row filters before load or as report/page filters.')
+            action_parts.append('Apply row filters before load or as report filters/prompts.')
         if 'ACROSS' in keys.upper():
             action_parts.append('For stacked visuals, unpivot ACROSS/category columns into a long table.')
 
@@ -1995,8 +1989,8 @@ def extract_hold_lineage(text, parsed):
             'Key Fields / BY / ACROSS': keys,
             'Formulas Created': formulas,
             'Filters Applied': filters,
-            'Power BI Table Suggestion': power_bi_table,
-            'Power BI Action': ' '.join(action_parts),
+            'Cognos Table Suggestion': cognos_table,
+            'Cognos Action': ' '.join(action_parts),
             'Needs Manual Review': 'Yes',
         })
         step_no += 1
@@ -2015,8 +2009,8 @@ def extract_hold_lineage(text, parsed):
             'Key Fields / BY / ACROSS': match_row.get('from_key', ''),
             'Formulas Created': '',
             'Filters Applied': '',
-            'Power BI Table Suggestion': suggested_stage_name('stg', match_row.get('output_hold') or match_row.get('from_table')),
-            'Power BI Action': match_row.get('suggested_power_bi_expression_action', ''),
+            'Cognos Table Suggestion': suggested_stage_name('stg', match_row.get('output_hold') or match_row.get('from_table')),
+            'Cognos Action': match_row.get('suggested_cognos_expression_action', ''),
             'Needs Manual Review': match_row.get('needs_manual_review', 'Yes'),
         })
         step_no += 1
@@ -2062,7 +2056,7 @@ def extract_mapping_table_preview(parsed):
                 'Source Value': source_value,
                 'Mapped Value': mapped_value,
                 'Derived Field': item.get('field', ''),
-                'Suggested Power BI Action': f"Create {table_name} as a mapping table and merge it in Power Query on {source_field}.",
+                'Suggested Cognos Action': f"Create {table_name} as a Framework Manager/Data Module lookup table and relate it on {source_field}.",
             })
 
     return rows
@@ -2085,7 +2079,7 @@ def recommend_final_dataset(parsed):
 
     if has_across or len([m for m in measures.split(', ') if m]) > 1:
         shape = 'Long / unpivoted'
-        reason = 'WebFOCUS uses multiple measures or ACROSS-style categories. Power BI stacked charts usually work best when category/type is stored as rows.'
+        reason = 'WebFOCUS uses multiple measures or ACROSS-style categories. Cognos crosstabs/charts usually work best when category/type is stored as rows.'
     else:
         shape = 'Wide or standard fact table'
         reason = 'Detected output can likely be rebuilt as a normal fact/dimension model table without forced unpivoting.'
@@ -2097,10 +2091,10 @@ def recommend_final_dataset(parsed):
     )
 
     return [{
-        'Recommended Final Dataset': last_step.get('Power BI Table Suggestion') or 'final_ReportDataset',
+        'Recommended Final Dataset': last_step.get('Cognos Table Suggestion') or 'final_ReportDataset',
         'Dataset Shape': shape,
         'Reason': reason,
-        'Suggested Power BI Visual / Output': 'Power BI chart visual' if has_graph else output_type_text(parsed) or 'Power BI report visual/table',
+        'Suggested Cognos Visual / Output': 'Cognos chart (Graph) visual' if has_graph else output_type_text(parsed) or 'Cognos list/crosstab report',
         'Source Tables / HOLD Flow': flow,
         'Measures / Value Columns': measures,
         'Legend / Category Fields': categories,
@@ -2136,22 +2130,22 @@ def analyze_sql_view_need(parsed):
 
     if source_count >= 3 or match_count or join_to_all_count or join_count >= 2 or hold_count >= 3 or score >= 8:
         need = 'Recommended'
-        reason = 'Complex JOIN/HOLD/MATCH logic is easier to validate and reuse as a SQL view before Power BI.'
-        path = 'SQL View -> Power Query -> DAX -> Visual'
-        action = 'Create SQL view for joins/HOLD logic, then connect Power BI and finish shaping/reporting.'
+        reason = 'Complex JOIN/HOLD/MATCH logic is easier to validate and reuse as a SQL view before modeling it in Cognos.'
+        path = 'SQL View -> Framework Manager / Data Module -> Calculations -> Report'
+        action = 'Create a SQL view for joins/HOLD logic, then model it in Framework Manager/Data Module and finish shaping/reporting in Cognos.'
     elif join_count == 1 or hold_count in {1, 2} or complex_formula_count >= 2:
         need = 'Optional'
-        reason = 'The report has moderate shaping logic. Power Query can handle it, but SQL view may be cleaner if reused.'
-        path = 'Power Query -> DAX -> Visual'
-        action = 'Use Power Query first; consider SQL view if performance, reuse, or governance is important.'
+        reason = 'The report has moderate shaping logic. Framework Manager/Data Module can handle it, but a SQL view may be cleaner if reused.'
+        path = 'Framework Manager / Data Module -> Calculations -> Report'
+        action = 'Model directly in Framework Manager/Data Module first; consider a SQL view if performance, reuse, or governance is important.'
     else:
         need = 'Not Needed'
-        reason = 'The report appears straightforward enough for Power Query and the Power BI visual layer.'
-        path = 'Power Query -> Visual'
-        action = 'Load source, apply filters/calculations in Power Query, then build the report visual.'
+        reason = 'The report appears straightforward enough for Framework Manager/Data Module and the Cognos report layer.'
+        path = 'Framework Manager / Data Module -> Report'
+        action = 'Load source, apply filters/calculations in Framework Manager/Data Module, then build the report.'
 
-    if 'GRAPH' in output_formats and 'Visual' not in path:
-        path = f"{path} -> Visual"
+    if 'GRAPH' in output_formats and 'Report' not in path:
+        path = f"{path} -> Report"
 
     return {
         'need': need,
@@ -2190,7 +2184,7 @@ def infer_report_purpose(fex_name, parsed):
     return f"{base} {report_type}"
 
 
-def build_power_bi_plan(parsed):
+def build_cognos_plan(parsed):
     rows = []
     step = 1
     sql_view = analyze_sql_view_need(parsed)
@@ -2198,7 +2192,7 @@ def build_power_bi_plan(parsed):
     if sql_view['need'] in {'Recommended', 'Optional'}:
         rows.append({
             'Plan Step': step,
-            'Power BI Layer': 'SQL View',
+            'Cognos Layer': 'SQL View',
             'WebFOCUS Object': 'JOIN/HOLD/MATCH logic',
             'What To Build': sql_view['action'],
             'Why': sql_view['reason'],
@@ -2209,10 +2203,10 @@ def build_power_bi_plan(parsed):
     for source in parsed.get('source_inventory', []):
         rows.append({
             'Plan Step': step,
-            'Power BI Layer': source['Suggested Power BI Layer'],
+            'Cognos Layer': source['Suggested Cognos Layer'],
             'WebFOCUS Object': source['Source Name'],
-            'What To Build': source['Suggested Power BI Action'],
-            'Why': 'Start with source/staging queries before rebuilding HOLD outputs.',
+            'What To Build': source['Suggested Cognos Action'],
+            'Why': 'Start with source/staging query subjects before rebuilding HOLD outputs.',
             'Manual Review': 'Yes' if not source['FILEDEF / Raw Source Reference'] else 'No',
         })
         step += 1
@@ -2220,9 +2214,9 @@ def build_power_bi_plan(parsed):
     for lineage in parsed.get('hold_lineage', []):
         rows.append({
             'Plan Step': step,
-            'Power BI Layer': lineage['Power BI Table Suggestion'],
+            'Cognos Layer': lineage['Cognos Table Suggestion'],
             'WebFOCUS Object': lineage['Output Table'] or lineage['Input Table(s)'],
-            'What To Build': lineage['Power BI Action'],
+            'What To Build': lineage['Cognos Action'],
             'Why': lineage['What Happens In This Step'],
             'Manual Review': lineage['Needs Manual Review'],
         })
@@ -2231,10 +2225,10 @@ def build_power_bi_plan(parsed):
     for mapping in parsed.get('mapping_table_preview', []):
         rows.append({
             'Plan Step': step,
-            'Power BI Layer': mapping['Mapping Table Name'],
+            'Cognos Layer': mapping['Mapping Table Name'],
             'WebFOCUS Object': mapping['Derived Field'],
-            'What To Build': mapping['Suggested Power BI Action'],
-            'Why': 'DECODE logic is easier to maintain as a lookup/mapping table.',
+            'What To Build': mapping['Suggested Cognos Action'],
+            'Why': 'DECODE logic is easier to maintain as a Framework Manager lookup/mapping table.',
             'Manual Review': 'Yes',
         })
         step += 1
@@ -2242,9 +2236,9 @@ def build_power_bi_plan(parsed):
     for final_dataset in parsed.get('final_dataset_plan', []):
         rows.append({
             'Plan Step': step,
-            'Power BI Layer': final_dataset['Recommended Final Dataset'],
+            'Cognos Layer': final_dataset['Recommended Final Dataset'],
             'WebFOCUS Object': 'Final output',
-            'What To Build': f"Build {final_dataset['Dataset Shape']} dataset for {final_dataset['Suggested Power BI Visual / Output']}.",
+            'What To Build': f"Build {final_dataset['Dataset Shape']} dataset for {final_dataset['Suggested Cognos Visual / Output']}.",
             'Why': final_dataset['Reason'],
             'Manual Review': final_dataset['Needs Manual Review'],
         })
@@ -2278,7 +2272,7 @@ def parse_fex(fex_text):
         'hold_lineage': [],
         'mapping_table_preview': [],
         'final_dataset_plan': [],
-        'power_bi_build_plan': [],
+        'cognos_build_plan': [],
         'drilldowns': [],
     }
 
@@ -2324,7 +2318,7 @@ def parse_fex(fex_text):
             'formula': f['formula'],
             'raw_fields': f['raw_fields'],
             'parameters': extract_parameters(f['formula']),
-            'power_bi': suggest_formula_rebuild(formula_type),
+            'cognos_guidance': suggest_formula_rebuild(formula_type),
         })
 
         for r in f['raw_fields']:
@@ -2363,7 +2357,7 @@ def parse_fex(fex_text):
                 'formula': fc,
                 'raw_fields': raws,
                 'parameters': extract_parameters(fc),
-                'power_bi': suggest_formula_rebuild(formula_type),
+                'cognos_guidance': suggest_formula_rebuild(formula_type),
             })
 
             for r in raws:
@@ -2418,7 +2412,7 @@ def parse_fex(fex_text):
     result['hold_lineage'] = extract_hold_lineage(text, result)
     result['mapping_table_preview'] = extract_mapping_table_preview(result)
     result['final_dataset_plan'] = recommend_final_dataset(result)
-    result['power_bi_build_plan'] = build_power_bi_plan(result)
+    result['cognos_build_plan'] = build_cognos_plan(result)
     result['drilldowns'] = extract_drilldowns(text)
 
     return result
@@ -2688,7 +2682,7 @@ def build_validation_rows_raw(
     if sql_view_need == 'Recommended':
         add_check(
             'SQL / Data Validation',
-            'Validate SQL view output before connecting Power BI.',
+            'Validate SQL view output before modeling it in Framework Manager/Data Module for Cognos.',
             'SQL View Need = Recommended',
         )
 
@@ -2701,7 +2695,7 @@ def build_validation_rows_raw(
 
     add_check(
         'SQL / Data Validation',
-        'Compare final row count between WebFOCUS output and Power BI dataset.',
+        'Compare final row count between WebFOCUS output and the Cognos dataset.',
         'Always',
     )
     add_check(
@@ -2795,7 +2789,7 @@ def build_display_tables(parsed_results, duplicate_records, allowed_program_name
         sql_view = analyze_sql_view_need(parsed) if parsed is not None else {
             'need': 'Manual Review',
             'build_path': 'Needs Review',
-            'action': 'Review parser output before choosing SQL View, Power Query, DAX, or visual layer.',
+            'action': 'Review parser output before choosing SQL View, Framework Manager/Data Module, or the report layer.',
             'score': 0,
         }
         complexity_score = (
@@ -2827,7 +2821,7 @@ def build_display_tables(parsed_results, duplicate_records, allowed_program_name
             'Main Source': main_source,
             'SQL View Need': sql_view['need'],
             'Build Path': sql_view['build_path'],
-            'Power BI Action': sql_view['action'],
+            'Cognos Action': sql_view['action'],
             'Status': 'Needs Review' if complexity in {'High', 'Manual Review'} or sql_view['need'] == 'Recommended' else 'Ready',
             'Source Tables': ', '.join(sorted(profile.get('real_tables', []))),
             'Field Count': len(profile.get('all_fields', [])),
@@ -2836,7 +2830,7 @@ def build_display_tables(parsed_results, duplicate_records, allowed_program_name
             'Join / Match Count': len(parsed['join_match_mapping']) if parsed is not None else 0,
             'Drilldown Count': len(parsed['drilldowns']) if parsed is not None else 0,
             'HOLD Lineage Steps': len(parsed['hold_lineage']) if parsed is not None else 0,
-            'Build Plan Steps': len(parsed['power_bi_build_plan']) if parsed is not None else 0,
+            'Build Plan Steps': len(parsed['cognos_build_plan']) if parsed is not None else 0,
             'Mapping Table Rows': len(parsed['mapping_table_preview']) if parsed is not None else 0,
             'Recommended Final Dataset': parsed['final_dataset_plan'][0]['Recommended Final Dataset'] if parsed is not None and parsed['final_dataset_plan'] else '',
             'Output Format': output_text,
@@ -2885,9 +2879,9 @@ def build_display_tables(parsed_results, duplicate_records, allowed_program_name
                 'Expression': item['expression'],
                 'Parameter': ', '.join(item['parameters']),
                 'Fields Used': ', '.join(item['fields']),
-                'Power BI Guidance': item['power_bi'],
-                'Suggested Power BI Type': item.get('suggested_power_bi_type', ''),
-                'Suggested Power BI Expression / Action': item.get('suggested_power_bi_expression_action', ''),
+                'Cognos Guidance': item['cognos_guidance'],
+                'Suggested Cognos Type': item.get('suggested_cognos_type', ''),
+                'Suggested Cognos Expression / Action': item.get('suggested_cognos_expression_action', ''),
                 'LLM Notes': item.get('llm_notes', ''),
                 'Needs Manual Review': item.get('needs_manual_review', ''),
                 'Review Reason': item.get('review_reason', ''),
@@ -2905,8 +2899,8 @@ def build_display_tables(parsed_results, duplicate_records, allowed_program_name
                 'Raw WebFOCUS Formula': item['formula'],
                 'Raw Columns Used': ', '.join(item['raw_fields']),
                 'Parameters': ', '.join(item['parameters']),
-                'Suggested Power BI Type': item.get('suggested_power_bi_type', ''),
-                'Suggested Power BI Expression / Action': item.get('suggested_power_bi_expression_action', ''),
+                'Suggested Cognos Type': item.get('suggested_cognos_type', ''),
+                'Suggested Cognos Expression / Action': item.get('suggested_cognos_expression_action', ''),
                 'Needs Manual Review': item.get('needs_manual_review', ''),
                 'Review Reason': item.get('review_reason', ''),
                 'Confidence': item.get('confidence', ''),
@@ -2924,7 +2918,7 @@ def build_display_tables(parsed_results, duplicate_records, allowed_program_name
                 'WebFOCUS Join Mode': item['join_type'],
                 'Output HOLD': item['output_hold'],
                 'Raw WebFOCUS Statement': item['raw_statement'],
-                'Suggested Power BI Action': item.get('suggested_power_bi_expression_action', ''),
+                'Suggested Cognos Action': item.get('suggested_cognos_expression_action', ''),
                 'Needs Manual Review': item.get('needs_manual_review', ''),
                 'Review Reason': item.get('review_reason', ''),
                 'Confidence': item.get('confidence', ''),
@@ -2950,7 +2944,7 @@ def build_display_tables(parsed_results, duplicate_records, allowed_program_name
             row.update(item)
             final_dataset_rows.append(row)
 
-        for item in parsed['power_bi_build_plan']:
+        for item in parsed['cognos_build_plan']:
             row = {'File Path': folder, 'File Name': fex_name}
             row.update(item)
             build_plan_rows.append(row)
@@ -4058,7 +4052,7 @@ div[data-testid="stExpander"]:hover {
     background-color: var(--kash-blue-soft);
     color: #0B4DB3;
 }
-.badge-dax {
+.badge-calc {
     background-color: #F3E8FF;
     color: #6B21A8;
 }
@@ -4173,7 +4167,7 @@ st.markdown(
     """
     <div class="kash-hero">
       <div class="kash-title"><span class="kash-title-kash">Kash</span><span class="kash-title-map">Map</span></div>
-      <div class="kash-subtitle">Break Down <span class="kash-subtitle-accent">WebFOCUS</span> Complexity for Faster <span class="kash-subtitle-accent">Power BI</span> Migration</div>
+      <div class="kash-subtitle">Break Down <span class="kash-subtitle-accent">WebFOCUS</span> Complexity for Faster <span class="kash-subtitle-accent">Cognos</span> Migration</div>
     </div>
     """,
     unsafe_allow_html=True,
@@ -4185,7 +4179,7 @@ with st.expander("How to use KashMap", expanded=True):
         1. Upload one or more `.fex` files, or upload a ZIP folder containing FEX files.
         2. Optional: upload a Resource Analyzer Excel/CSV file to match or filter active reports.
         3. Click **Analyze Files**.
-        4. Review report cards first, then open the guided Power BI build plan.
+        4. Review report cards first, then open the guided Cognos build plan.
         5. Use the raw tables only when you need technical detail.
         """
     )
@@ -4399,7 +4393,7 @@ with st.expander("Translate one WebFOCUS expression or query", expanded=False):
         height=150,
         key="manual_llm_expression",
     )
-    if st.button("Translate to Power BI", key="manual_llm_translate"):
+    if st.button("Translate to Cognos", key="manual_llm_translate"):
         client = get_openai_client()
         if client is None:
             st.error("OpenAI is not configured. Add OPENAI_API_KEY to .streamlit/secrets.toml and make sure openai is in requirements.txt.")
@@ -4414,17 +4408,17 @@ with st.expander("Translate one WebFOCUS expression or query", expanded=False):
                     manual_expression,
                     manual_context,
                 )
-            st.subheader("Power BI Translation")
-            st.write("**Suggested Power BI Type**")
-            st.write(result.get("suggested_power_bi_type", "") or "Not returned")
-            st.write("**Suggested Power BI Expression / Action**")
-            st.code(result.get("suggested_power_bi_expression_action", "") or "Not returned", language="DAX")
+            st.subheader("Cognos Translation")
+            st.write("**Suggested Cognos Type**")
+            st.write(result.get("suggested_cognos_type", "") or "Not returned")
+            st.write("**Suggested Cognos Expression / Action**")
+            st.code(result.get("suggested_cognos_expression_action", "") or "Not returned", language="sql")
             st.write("**LLM Notes**")
             st.write(result.get("llm_notes", "") or "Not returned")
             st.write("**Needs Manual Review**")
             st.write(result.get("needs_manual_review", "") or "Yes")
             st.write("**Review Reason**")
-            st.write(result.get("review_reason", "") or "Review before using in Power BI.")
+            st.write(result.get("review_reason", "") or "Review before using in Cognos.")
             st.write("**Confidence**")
             st.write(result.get("confidence", "") or "Not returned")
 
@@ -4790,9 +4784,9 @@ def estimate_effort_saving(duplicate_counts_map, total_reports):
 def render_overview_story(report_row, source_df, final_df):
     source_names = ', '.join(source_df['Source Name'].dropna().astype(str).tolist()) if not source_df.empty else report_row.get('Source Tables', '')
     final_text = final_df.iloc[0].to_dict() if not final_df.empty else {}
-    dataset_name = final_text.get('Recommended Final Dataset', report_row.get('Recommended Final Dataset', 'final Power BI dataset'))
-    visual = final_text.get('Suggested Power BI Visual / Output', report_row.get('Output Format', 'Power BI visual/table'))
-    shape = final_text.get('Dataset Shape', 'Power BI-ready dataset')
+    dataset_name = final_text.get('Recommended Final Dataset', report_row.get('Recommended Final Dataset', 'final Cognos dataset'))
+    visual = final_text.get('Suggested Cognos Visual / Output', report_row.get('Output Format', 'Cognos report/list'))
+    shape = final_text.get('Dataset Shape', 'Cognos-ready dataset')
     score = report_complexity_score(report_row)
     risk, risk_level = complexity_label(score)
 
@@ -4804,11 +4798,11 @@ def render_overview_story(report_row, source_df, final_df):
             f"then produces **{visual}**."
         )
         st.markdown(
-            f"**Power BI version:** build **{dataset_name}** as a **{shape}**, "
+            f"**Cognos version:** build **{dataset_name}** as a **{shape}**, "
             f"then use it for the final report page or visual."
         )
         st.markdown(
-            f"{badge('Build type: Power BI report')} "
+            f"{badge('Build type: Cognos report')} "
             f"{badge(f'Risk: {risk}', risk_level)} "
             f"{badge(f'Complexity score: {score}')}",
             unsafe_allow_html=True,
@@ -4819,21 +4813,21 @@ def source_role_text(source_name, sql_need):
     if sql_need == 'Recommended':
         return 'Include in SQL view'
     if sql_need == 'Optional':
-        return 'Power Query or SQL view'
-    return 'Load in Power Query'
+        return 'Framework Manager/Data Module or SQL view'
+    return 'Load in Framework Manager/Data Module'
 
 
 def recommend_formula_layer(formula_type):
     text = str(formula_type or '')
     if 'Decode/Mapping' in text:
-        return 'Mapping table, then SQL View / Power Query merge'
+        return 'Mapping table, then SQL View / Framework Manager merge'
     if 'Date/Time' in text or 'Concatenation/String' in text or 'Conditional IF' in text:
-        return 'SQL View or Power Query calculated column'
+        return 'SQL View or Framework Manager/Data Module calculated query item'
     if 'Arithmetic' in text:
-        return 'SQL View / Power Query calculated column'
+        return 'SQL View / Framework Manager/Data Module calculated query item'
     if 'Parameter-based' in text:
-        return 'Power BI slicer/parameter plus SQL/Power Query filter'
-    return 'Review; likely SQL View or Power Query'
+        return 'Cognos prompt plus SQL/Framework Manager filter'
+    return 'Review; likely SQL View or Framework Manager/Data Module'
 
 
 def maybe_int(value):
@@ -4938,9 +4932,9 @@ def build_start_here_facts(report_row, source_df, lineage_df, join_df, final_df)
         final_output = 'final report-ready dataset/table'
 
     sql_need = str(report_row.get('SQL View Need', 'Needs Review') or 'Needs Review')
-    recommended_layer = 'SQL View' if sql_need == 'Recommended' else 'Power Query'
+    recommended_layer = 'SQL View' if sql_need == 'Recommended' else 'Framework Manager/Data Module'
     if sql_need == 'Optional':
-        recommended_layer = 'SQL View or Power Query'
+        recommended_layer = 'SQL View or Framework Manager/Data Module'
 
     return {
         'report': report,
@@ -4970,25 +4964,25 @@ def fallback_report_summary(facts):
     if duplicate_status in {'Exact Duplicate', 'Near Duplicate', 'Same Data Source'}:
         duplicate_text = (
             f"{duplicate_status} - rebuild once where possible and reuse the same "
-            "Power BI approach for this group."
+            "Cognos approach for this group."
         )
     else:
         duplicate_text = "Unique - no duplicate group was detected for this report."
 
     if facts['recommended_layer'] == 'SQL View':
         direction = (
-            "Build the preparation logic in a SQL view first, then connect Power BI "
-            "and validate row counts/totals."
+            "Build the preparation logic in a SQL view first, then model it in Framework "
+            "Manager/Data Module for Cognos and validate row counts/totals."
         )
-    elif facts['recommended_layer'] == 'SQL View or Power Query':
+    elif facts['recommended_layer'] == 'SQL View or Framework Manager/Data Module':
         direction = (
-            "Use a SQL view or Power Query for the preparation logic, then connect Power BI "
-            "and validate row counts/totals."
+            "Use a SQL view or Framework Manager/Data Module for the preparation logic, "
+            "then model it in Cognos and validate row counts/totals."
         )
     else:
         direction = (
-            "Build the preparation logic in Power Query, then create the Power BI report "
-            "and validate row counts/totals."
+            "Build the preparation logic in Framework Manager/Data Module, then create the "
+            "Cognos report and validate row counts/totals."
         )
 
     return {
@@ -5039,13 +5033,13 @@ def render_source_files_tables(source_df, report_row):
     df['How detected'] = df['FILEDEF / Raw Source Reference'].apply(lambda x: 'FILEDEF' if str(x).strip() else 'Detected from TABLE FILE / DEFINE FILE')
     df['Type'] = df['Detected Source Type']
     df['Role in Report'] = df['Notes'].replace({'Original report source': 'Source table/file'})
-    df['Power BI Action'] = df['Source Name'].apply(lambda x: source_role_text(x, report_row.get('SQL View Need')))
-    show_table_or_info(df[['Source', 'How detected', 'Type', 'Role in Report', 'Power BI Action']], "No source files/tables were detected.")
+    df['Cognos Action'] = df['Source Name'].apply(lambda x: source_role_text(x, report_row.get('SQL View Need')))
+    show_table_or_info(df[['Source', 'How detected', 'Type', 'Role in Report', 'Cognos Action']], "No source files/tables were detected.")
     st.caption("Intermediate HOLD tables created by this report are listed separately below, not in this source list.")
 
 
 def render_hold_lineage_inspector(lineage_df, report_row):
-    st.write("WebFOCUS HOLD files are temporary datasets. In Power BI migration, these usually become SQL CTEs, SQL view steps, or Power Query staging queries.")
+    st.write("WebFOCUS HOLD files are temporary datasets. In Cognos migration, these usually become SQL CTEs, SQL view steps, or Framework Manager/Data Module staging query subjects.")
     if report_row.get('SQL View Need') == 'Recommended':
         st.info("Recommended: convert these HOLD steps into SQL CTEs inside one SQL view.")
 
@@ -5062,7 +5056,7 @@ def render_hold_lineage_inspector(lineage_df, report_row):
     hold_df['Temporary Dataset'] = hold_df['Output Table'].replace('', 'Final output step')
     hold_df['What happens here'] = hold_df['What Happens In This Step']
     hold_df['Migration equivalent'] = hold_df['Output Role'].apply(
-        lambda role: 'SQL CTE inside SQL view' if report_row.get('SQL View Need') == 'Recommended' else 'Power Query staging query'
+        lambda role: 'SQL CTE inside SQL view' if report_row.get('SQL View Need') == 'Recommended' else 'Framework Manager/Data Module staging query subject'
     )
     show_table_or_info(hold_df[['Order', 'Temporary Dataset', 'What happens here', 'Migration equivalent']], "No HOLD lineage was detected.")
 
@@ -5080,11 +5074,11 @@ def render_joins_matches_inspector(join_df, report_row):
     df['Left Side'] = df['From Table'].astype(str) + '[' + df['From Key'].astype(str) + ']'
     df['Right Side'] = df['To Table'].astype(str) + '[' + df['To Key'].astype(str) + ']'
     if report_row.get('SQL View Need') == 'Recommended':
-        df['Recommended Power BI/SQL Action'] = 'Implement inside SQL view first. Use Power BI relationship only if the joined table remains separate.'
+        df['Recommended Cognos/SQL Action'] = 'Implement inside SQL view first. Use a Framework Manager relationship only if the joined table remains separate.'
     else:
-        df['Recommended Power BI/SQL Action'] = df['Suggested Power BI Action']
+        df['Recommended Cognos/SQL Action'] = df['Suggested Cognos Action']
     df['Review'] = df['Review Reason']
-    show_table_or_info(df[['Risk', 'Join / Match', 'Left Side', 'Right Side', 'Recommended Power BI/SQL Action', 'Review']], "No JOIN/MATCH statements were detected.")
+    show_table_or_info(df[['Risk', 'Join / Match', 'Left Side', 'Right Side', 'Recommended Cognos/SQL Action', 'Review']], "No JOIN/MATCH statements were detected.")
 
 
 def render_filters_parameters_inspector(filter_df):
@@ -5095,9 +5089,9 @@ def render_filters_parameters_inspector(filter_df):
     df = filter_df.copy()
     df['Filter / Parameter'] = df['Filter Type'].astype(str) + ': ' + df['Expression'].astype(str)
     df['Meaning'] = df['Fields Used'].apply(lambda x: f"Limits rows using {x}" if str(x).strip() else 'Runtime/user input or report condition')
-    df['Power BI Treatment'] = df.apply(short_filter_treatment, axis=1)
+    df['Cognos Treatment'] = df.apply(short_filter_treatment, axis=1)
     field_col = 'Fields Used' if 'Fields Used' in df.columns else 'Fields'
-    show_table_or_info(df[['Filter / Parameter', field_col, 'Meaning', 'Power BI Treatment']], "No filters or parameters were detected.")
+    show_table_or_info(df[['Filter / Parameter', field_col, 'Meaning', 'Cognos Treatment']], "No filters or parameters were detected.")
 
 
 def short_filter_treatment(row):
@@ -5106,13 +5100,13 @@ def short_filter_treatment(row):
     parameter = str(row.get('Parameter', ''))
 
     if filter_type == 'PARAMETER' or parameter.strip():
-        return 'Power BI slicer / parameter'
+        return 'Cognos prompt'
     if filter_type == 'WHERE':
-        return 'Fixed SQL filter' if 'SQL' in str(row.get('Power BI Guidance', '')).upper() else 'Power Query row filter'
+        return 'Fixed SQL filter' if 'SQL' in str(row.get('Cognos Guidance', '')).upper() else 'Framework Manager/Data Module row filter'
     if filter_type == 'IF':
-        return 'SQL WHERE / Power Query row filter'
+        return 'SQL WHERE / Framework Manager/Data Module row filter'
     if '&' in expression:
-        return 'Power BI slicer / parameter'
+        return 'Cognos prompt'
     return 'Review filter placement'
 
 
@@ -5202,7 +5196,7 @@ def sql_view_reasons(report_row, source_df, lineage_df, join_df):
     if match_count >= 1:
         reasons.append(f"MATCH FILE logic detected: {match_count}")
     if report_row.get('SQL View Need') == 'Not Needed':
-        reasons.append("Simple enough for Power Query based on current parser rules")
+        reasons.append("Simple enough for Framework Manager/Data Module based on current parser rules")
     return reasons
 
 
@@ -5378,8 +5372,8 @@ def render_sql_view_recommendation_inspector(report_row, source_df, lineage_df, 
     for reason in sql_view_reasons(report_row, source_df, lineage_df, join_df):
         st.write(f"- {reason}")
     st.write(f"**Recommended SQL View Name:** `{view_name}`")
-    st.write("**Preferred:** create this as a database view, then connect Power BI to the view.")
-    st.write("**Alternative:** paste the final reviewed SELECT query into Power BI native SQL query if database permissions do not allow creating views.")
+    st.write("**Preferred:** create this as a database view, then model it in Framework Manager or a Cognos Data Module.")
+    st.write("**Alternative:** paste the final reviewed SELECT query into a Cognos Data Module's custom SQL, or a Framework Manager data source query, if database permissions do not allow creating views.")
 
     st.subheader("SQL CTE Outline")
     st.code(build_sql_cte_outline(source_df, lineage_df, join_df, report_row), language='text')
@@ -5429,25 +5423,25 @@ def render_sql_view_recommendation_inspector(report_row, source_df, lineage_df, 
         st.dataframe(trace_df, use_container_width=True, hide_index=True)
 
 
-def render_power_bi_approach_inspector(report_row, build_plan_df):
+def render_cognos_approach_inspector(report_row, build_plan_df):
     need = report_row.get('SQL View Need', 'Needs Review')
     view_name = f"vw_{Path(str(report_row.get('FEX Name', 'report'))).stem.lower()}_base"
     if need == 'Recommended':
-        st.write("**Recommended approach:** SQL View -> Power BI Power Query -> Report Page")
+        st.write("**Recommended approach:** SQL View -> Framework Manager / Data Module -> Cognos Report")
         steps = [
-            f"Create SQL View: ask the database/report migration developer to create `{view_name}`.",
-            f"Connect Power BI Desktop to `{view_name}`.",
-            "Clean in Power Query: set data types, rename columns, remove unused columns, and keep report-needed fields.",
-            "Build report page: create the final table, matrix, or chart visual.",
+            f"Create SQL View: ask the DBA/migration developer to create `{view_name}`.",
+            f"Model `{view_name}` in Framework Manager or a Data Module.",
+            "Clean up in Framework Manager/Data Module: set data types, rename query items, remove unused columns, keep report-needed fields.",
+            "Build the report page: create the final list, crosstab, or chart.",
             "Validate: compare row counts, totals, filters, and join results against WebFOCUS output.",
         ]
     else:
-        st.write("**Recommended approach:** Power Query -> Report Page")
+        st.write("**Recommended approach:** Framework Manager / Data Module -> Cognos Report")
         steps = [
-            "Connect Power BI to the source file/table.",
-            "Use Power Query for filters, type cleanup, and report-specific transformations.",
-            "Create DAX measures only if final totals/KPIs need semantic-model calculations.",
-            "Build the final table, matrix, or chart visual.",
+            "Connect Framework Manager/Data Module to the source file/table.",
+            "Use Framework Manager/Data Module for filters, type cleanup, and report-specific transformations.",
+            "Create Cognos calculations only if final totals/KPIs need summarized values.",
+            "Build the final list, crosstab, or chart.",
             "Validate row counts, totals, filters, and output shape against WebFOCUS.",
         ]
 
@@ -5459,7 +5453,6 @@ def render_power_bi_approach_inspector(report_row, build_plan_df):
         with st.expander("Rule-based build steps"):
             show_table_or_info(build_plan_df, "No build steps found.")
 
-
 def render_drilldown_output_inspector(report_row, final_df, drilldown_df, lineage_df=None):
     st.write("This section describes the final output detected from the WebFOCUS report.")
     final_dataset = final_df.iloc[0]['Recommended Final Dataset'] if final_df is not None and not final_df.empty else report_row.get('Recommended Final Dataset', 'Review final dataset')
@@ -5468,7 +5461,7 @@ def render_drilldown_output_inspector(report_row, final_df, drilldown_df, lineag
         output_recommendation = 'Chart visual'
 
     st.markdown(f"**Final Dataset Detected:** `{final_dataset}`")
-    st.markdown(f"**Power BI Output Recommendation:** {output_recommendation}")
+    st.markdown(f"**Cognos Output Recommendation:** {output_recommendation}")
     hold_outputs = []
     if lineage_df is not None and not lineage_df.empty and 'Output Table' in lineage_df.columns:
         hold_outputs = [x for x in lineage_df['Output Table'].dropna().astype(str).tolist() if x]
@@ -5493,37 +5486,37 @@ def render_drilldown_output_inspector(report_row, final_df, drilldown_df, lineag
             lambda row: row['parameter'] if str(row.get('parameter', '')).strip() else row.get('fields', ''),
             axis=1,
         )
-        df['Power BI replacement'] = df['power_bi_replacement']
-        show_table_or_info(df[['WebFOCUS drilldown', 'Target report', 'Parameter', 'Power BI replacement']], "No drilldown detected.")
+        df['Cognos replacement'] = df['cognos_replacement']
+        show_table_or_info(df[['WebFOCUS drilldown', 'Target report', 'Parameter', 'Cognos replacement']], "No drilldown detected.")
 
-
-def render_power_query_inspector(report_row):
+def render_data_module_inspector(report_row):
     sql_needed = report_row.get('SQL View Need') == 'Recommended'
     if sql_needed:
-        st.write("Power Query should be light cleanup only.")
-        st.info(f"Because SQL View is recommended, Power Query should not rebuild the full WebFOCUS logic. Use Power Query only after `{sql_view_name(report_row)}` is created and validated.")
+        st.write("Framework Manager/Data Module modeling should be light cleanup only.")
+        st.info(f"Because a SQL View is recommended, Framework Manager/Data Module should not rebuild the full WebFOCUS logic. Model it only after `{sql_view_name(report_row)}` is created and validated.")
         steps = [
-            f"Connect to {sql_view_name(report_row)}",
+            f"Connect Data Module / Framework Manager data source to {sql_view_name(report_row)}",
             "Confirm preview loads",
             "Set data types",
-            "Rename business-facing columns",
+            "Rename business-facing query items",
             "Remove technical/helper columns",
             "Keep final report fields",
-            "Load to model",
+            "Publish/expose to Cognos reports",
         ]
     else:
-        st.write("Power Query should recreate the WebFOCUS staging flow.")
+        st.write("Framework Manager/Data Module should recreate the WebFOCUS staging flow.")
         steps = [
             "Load source files/tables",
-            "Create staging queries",
+            "Create staging query subjects",
             "Apply row filters",
-            "Create calculated columns",
-            "Merge source queries",
-            "Create final dataset",
+            "Create calculated query items",
+            "Set up relationships between source queries",
+            "Create final query subject/report dataset",
         ]
 
     for idx, step in enumerate(steps, start=1):
-        st.checkbox(step, value=False, key=f"pq_inspector_{report_row['FEX Name']}_{idx}")
+        st.checkbox(step, value=False, key=f"dm_inspector_{report_row['FEX Name']}_{idx}")
+
 
 
 def render_data_model_inspector(report_row, source_df, mapping_df):
@@ -5555,15 +5548,15 @@ def render_data_model_inspector(report_row, source_df, mapping_df):
     st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
 
 
-def infer_dax_measure_name(field_name):
+def infer_calc_field_name(field_name):
     clean = str(field_name or '').replace('_', ' ').title().strip()
     if clean:
         return f"Total {clean}"
     return "Total Value"
 
 
-def render_dax_inspector(report_row, field_df, formula_df):
-    st.info("Do not move all WebFOCUS DEFINE formulas into DAX. Most row-level formulas should be handled in SQL View or Power Query.")
+def render_calc_inspector(report_row, field_df, formula_df):
+    st.info("Do not move all WebFOCUS DEFINE formulas into report-level calculations. Most row-level formulas should be handled in the SQL View or Framework Manager/Data Module.")
     candidates = []
     if field_df is not None and not field_df.empty:
         value_words = r'ORDER_VALUE|DOLLARS?_ORDERED|DOLLARS?_INVOICED|POUNDS?_ORDERED|POUNDS?_INVOICED|QTY|QUANTITY|RUN_HRS|DELAY_HRS|AMOUNT|COST|SALES|PRICE|COUNT|TOTAL'
@@ -5575,36 +5568,36 @@ def render_dax_inspector(report_row, field_df, formula_df):
                     candidates.append(field)
 
     if not candidates:
-        st.info("No obvious DAX measures detected. Add DAX only for totals, KPIs, or interactive aggregations.")
+        st.info("No obvious summary calculations detected. Add a Cognos calculation only for totals, KPIs, or interactive aggregations.")
         return
 
     final_table = sql_identifier(report_row.get('Recommended Final Dataset') or 'final_report', 'final_report')
     for field in list(dict.fromkeys(candidates))[:8]:
-        measure_name = infer_dax_measure_name(field)
-        st.code(f"{measure_name} =\nSUM ( {final_table}[{field}] )", language='DAX')
+        measure_name = infer_calc_field_name(field)
+        st.code(f"-- Cognos calculation: {measure_name}\ntotal([{final_table}].[{field}])", language='sql')
 
 
-def render_data_model_and_dax_inspector(report_row, source_df, mapping_df, field_df, formula_df):
+def render_data_model_and_calc_inspector(report_row, source_df, mapping_df, field_df, formula_df):
     st.subheader("Data Model")
     render_data_model_inspector(report_row, source_df, mapping_df)
-    st.subheader("DAX")
-    render_dax_inspector(report_row, field_df, formula_df)
+    st.subheader("Calculations")
+    render_calc_inspector(report_row, field_df, formula_df)
 
 
 def render_visuals_inspector(report_row, final_df, field_df):
     output_text = str(report_row.get('Output Format', '')).upper()
     if 'GRAPH' in output_text:
-        visual_type = 'Chart visual'
+        visual_type = 'Cognos chart (Graph)'
     elif 'VBRSTK' in output_text:
         visual_type = 'Stacked column chart'
     elif 'PIE' in output_text:
         visual_type = 'Pie or donut chart'
     elif report_row.get('Type') == 'Matrix / pivot report':
-        visual_type = 'Matrix visual'
+        visual_type = 'Crosstab'
     else:
-        visual_type = 'Table visual'
+        visual_type = 'List report'
 
-    st.markdown(f"**Recommended Power BI Page:** {Path(str(report_row.get('FEX Name', 'report'))).stem.replace('_', ' ').title()}")
+    st.markdown(f"**Recommended Cognos Report Page:** {Path(str(report_row.get('FEX Name', 'report'))).stem.replace('_', ' ').title()}")
     st.markdown(f"**Visual 1:** {visual_type}")
     rows = []
     values = []
@@ -5621,8 +5614,8 @@ def render_visuals_inspector(report_row, final_df, field_df):
     st.write(f"Rows: {', '.join(rows[:8]) or 'Confirm report grouping fields'}")
     st.write("Columns: ACROSS/RANK field if the WebFOCUS report used ACROSS logic")
     st.write(f"Values: {', '.join(values[:8]) or 'Confirm numeric totals from SUM fields'}")
-    st.write("Slicers: Date fields, customer fields, product fields, order/status fields, and WebFOCUS parameters.")
-    st.warning("Review: confirm which numeric fields should be summed before creating final DAX.")
+    st.write("Prompts: Date fields, customer fields, product fields, order/status fields, and WebFOCUS parameters.")
+    st.warning("Review: confirm which numeric fields should be summarized before creating final calculations.")
 
 
 def render_detailed_report_summary(report_row, source_df, lineage_df, join_df, filter_df, formula_df):
@@ -5643,12 +5636,12 @@ def render_detailed_report_summary(report_row, source_df, lineage_df, join_df, f
     if sql_need == 'Recommended':
         summary += (
             "Because the report contains multi-step source preparation, the recommended migration approach is to create "
-            "a SQL view that reproduces the WebFOCUS data preparation logic. Power BI should connect to the SQL view "
-            "and use Power Query only for light cleanup such as data types, naming, and final field selection. "
+            "a SQL view that reproduces the WebFOCUS data preparation logic. Cognos, via Framework Manager/Data Module, "
+            "should connect to the SQL view for light cleanup such as data types, naming, and final field selection. "
         )
     else:
         summary += (
-            "Based on the detected logic, this can likely be migrated with Power Query source shaping and a Power BI report visual. "
+            "Based on the detected logic, this can likely be migrated with Framework Manager/Data Module source shaping and a Cognos report. "
         )
     summary += "The main validation focus should be row counts, totals, filter behavior, join cardinality, and final output shape."
 
@@ -5664,11 +5657,11 @@ def render_walkthrough(lineage_df):
         step_title = f"Step {row['Step #']} - {row['Step Type']}: {row['Input Table(s)']}"
         with st.expander(step_title, expanded=int(row['Step #']) <= 3):
             st.markdown(f"<div class='step-title'>{row['What Happens In This Step']}</div>", unsafe_allow_html=True)
-            st.write(f"Power BI action: {row['Power BI Action'] or 'Review this step and rebuild it in Power Query or the semantic model.'}")
+            st.write(f"Cognos action: {row['Cognos Action'] or 'Review this step and rebuild it in Framework Manager/Data Module.'}")
             if row.get('Output Table'):
                 st.write(f"Output table: {row['Output Table']} ({row['Output Role']})")
-            if row.get('Power BI Table Suggestion'):
-                st.write(f"Suggested Power BI table/query: {row['Power BI Table Suggestion']}")
+            if row.get('Cognos Table Suggestion'):
+                st.write(f"Suggested Cognos table/query: {row['Cognos Table Suggestion']}")
             if row.get('Key Fields / BY / ACROSS'):
                 st.write(f"Keys / grouping: {row['Key Fields / BY / ACROSS']}")
             if row.get('Formulas Created'):
@@ -5685,7 +5678,7 @@ def render_pipeline(lineage_df, final_df):
     lines = []
     for _, row in lineage_df.sort_values('Step #').iterrows():
         input_value = str(row.get('Input Table(s)', '') or '').strip()
-        output_value = str(row.get('Output Table', '') or row.get('Power BI Table Suggestion', '') or '').strip()
+        output_value = str(row.get('Output Table', '') or row.get('Cognos Table Suggestion', '') or '').strip()
         action = str(row.get('What Happens In This Step', '') or '').strip()
         if input_value:
             lines.append(input_value)
@@ -5698,26 +5691,26 @@ def render_pipeline(lineage_df, final_df):
     if not final_df.empty:
         final_row = final_df.iloc[0]
         lines.append(str(final_row.get('Recommended Final Dataset', 'final dataset')))
-        lines.append(f"   -> {final_row.get('Suggested Power BI Visual / Output', 'Power BI visual')}")
+        lines.append(f"   -> {final_row.get('Suggested Cognos Visual / Output', 'Cognos visual')}")
 
     st.code('\n'.join(lines).strip(), language='text')
 
 
-def render_power_query_checklist(build_plan_df):
+def render_cognos_prep_checklist(build_plan_df):
     if build_plan_df.empty:
-        st.info("No Power Query checklist was generated.")
+        st.info("No Framework Manager/Data Module checklist was generated.")
         return
 
-    pq_rows = build_plan_df[
-        build_plan_df['What To Build'].astype(str).str.contains('Power Query|staging|merge|source query|custom column|unpivot', case=False, na=False)
+    dm_rows = build_plan_df[
+        build_plan_df['What To Build'].astype(str).str.contains('Framework Manager|Data Module|staging|merge|source query|custom column|unpivot', case=False, na=False)
     ]
-    if pq_rows.empty:
-        pq_rows = build_plan_df
+    if dm_rows.empty:
+        dm_rows = build_plan_df
 
-    for _, row in pq_rows.sort_values('Plan Step').iterrows():
-        label = f"Step {row['Plan Step']}: {row['Power BI Layer'] or row['WebFOCUS Object']}"
+    for _, row in dm_rows.sort_values('Plan Step').iterrows():
+        label = f"Step {row['Plan Step']}: {row['Cognos Layer'] or row['WebFOCUS Object']}"
         with st.expander(label, expanded=int(row['Plan Step']) <= 4):
-            st.checkbox(row['What To Build'], value=False, key=f"pq_{row['File Name']}_{row['File Path']}_{row['Plan Step']}")
+            st.checkbox(row['What To Build'], value=False, key=f"dm_{row['File Name']}_{row['File Path']}_{row['Plan Step']}")
             st.write(row['Why'])
             if row.get('Manual Review') == 'Yes':
                 st.warning("Manual review recommended for this step.")
@@ -5732,14 +5725,14 @@ def render_mapping_cards(mapping_df):
         with st.expander(f"{table_name} ({len(group)} rows detected)", expanded=False):
             first = group.iloc[0]
             st.write(f"Purpose: map `{first['Source Field']}` values into `{first['Derived Field']}`.")
-            st.write(first['Suggested Power BI Action'])
+            st.write(first['Suggested Cognos Action'])
             cols = [
                 'Mapping Table Name',
                 'Source Field',
                 'Source Value',
                 'Mapped Value',
                 'Derived Field',
-                'Suggested Power BI Action',
+                'Suggested Cognos Action',
             ]
             st.dataframe(group[[col for col in cols if col in group.columns]].head(25), use_container_width=True, hide_index=True)
             csv_data = group.to_csv(index=False).encode('utf-8')
@@ -5761,7 +5754,7 @@ def render_visual_plan(final_df):
         with st.container(border=True):
             st.markdown(f"#### {row['Recommended Final Dataset']}")
             st.markdown(f"**Dataset shape:** {row['Dataset Shape']}")
-            st.markdown(f"**Visual/output:** {row['Suggested Power BI Visual / Output']}")
+            st.markdown(f"**Visual/output:** {row['Suggested Cognos Visual / Output']}") 
             st.markdown(f"**Reason:** {row['Reason']}")
             st.markdown(badge('Review before build', 'medium'), unsafe_allow_html=True)
 
@@ -5777,17 +5770,17 @@ def collect_review_items(build_plan_df, joins_df, filters_df, formulas_df):
 
     if not build_plan_df.empty:
         for _, row in build_plan_df[build_plan_df['Manual Review'].astype(str).eq('Yes')].iterrows():
-            items.append(('Medium', row['Power BI Layer'] or row['WebFOCUS Object'], row['Why'], row['What To Build']))
+            items.append(('Medium', row['Cognos Layer'] or row['WebFOCUS Object'], row['Why'], row['What To Build']))
 
     if not joins_df.empty:
         for _, row in joins_df.iterrows():
             priority = 'High' if str(row.get('WebFOCUS Join Mode', '')).upper() == 'JOIN TO ALL' else 'Medium'
-            items.append((priority, 'Join key check', row.get('Review Reason', 'Confirm join behavior.'), row.get('Suggested Power BI Action', 'Review join.')))
+            items.append((priority, 'Join key check', row.get('Review Reason', 'Confirm join behavior.'), row.get('Suggested Cognos Action', 'Review join.')))
 
     if not filters_df.empty:
         risky_filters = filters_df[filters_df['Parameter'].astype(str).str.len() > 0]
         for _, row in risky_filters.iterrows():
-            items.append(('Medium', 'Parameter/filter check', row['Expression'], row['Power BI Guidance']))
+            items.append(('Medium', 'Parameter/filter check', row['Expression'], row['Cognos Guidance']))
 
     if not formulas_df.empty:
         risky_formulas = formulas_df[
@@ -5795,7 +5788,7 @@ def collect_review_items(build_plan_df, joins_df, filters_df, formulas_df):
         ]
         for _, row in risky_formulas.iterrows():
             priority = 'High' if 'Decode/Mapping' in str(row['Formula Type']) else 'Medium'
-            items.append((priority, f"Formula: {row['Field Name']}", row['Raw WebFOCUS Formula'], row['Suggested Power BI Expression / Action'] or 'Review formula rebuild.'))
+            items.append((priority, f"Formula: {row['Field Name']}", row['Raw WebFOCUS Formula'], row['Suggested Cognos Expression / Action'] or 'Review formula rebuild.'))
 
     return items
 
@@ -5816,16 +5809,17 @@ def render_manual_review(build_plan_df, joins_df, filters_df, formulas_df):
             st.write(f"Action: {action}")
 
 
+
 def render_sql_view_plan(build_plan_df, report_row):
     sql_rows = pd.DataFrame()
     if build_plan_df is not None and not build_plan_df.empty:
         sql_rows = build_plan_df[
-            build_plan_df['Power BI Layer'].astype(str).str.contains('SQL View', case=False, na=False)
+            build_plan_df['Cognos Layer'].astype(str).str.contains('SQL View', case=False, na=False)
         ]
 
     if sql_rows.empty and report_row.get('SQL View Need') == 'Not Needed':
         st.success("SQL View Need: Not Needed")
-        st.write("This report appears suitable for Power Query and the Power BI visual layer.")
+        st.write("This report appears suitable for Framework Manager/Data Module and the Cognos report layer.")
         return
 
     st.markdown(
@@ -5833,7 +5827,7 @@ def render_sql_view_plan(build_plan_df, report_row):
         <div class="wizard-card">
           <h3>SQL View Need: {report_row.get('SQL View Need', 'Needs Review')}</h3>
           <p><strong>Build Path:</strong> {report_row.get('Build Path', 'Needs Review')}</p>
-          <p><strong>Action:</strong> {report_row.get('Power BI Action', 'Review SQL View need.')}</p>
+          <p><strong>Action:</strong> {report_row.get('Cognos Action', 'Review SQL View need.')}</p>
         </div>
         """,
         unsafe_allow_html=True,
@@ -5843,34 +5837,35 @@ def render_sql_view_plan(build_plan_df, report_row):
         st.info("No explicit SQL View build step was generated. Review joins, HOLD tables, and performance needs.")
     else:
         for _, row in sql_rows.iterrows():
-            with st.expander(f"Step {row['Plan Step']}: {row['Power BI Layer']}", expanded=True):
+            with st.expander(f"Step {row['Plan Step']}: {row['Cognos Layer']}", expanded=True):
                 st.write(row['What To Build'])
                 st.write(row['Why'])
                 st.warning("Validate row counts and join cardinality against WebFOCUS output.")
 
 
-def render_dax_plan(formula_df, final_df):
+
+def render_calc_plan(formula_df, final_df):
     if formula_df is None or formula_df.empty:
-        st.info("No DAX-specific formulas were detected. This may be mostly Power Query and visual setup.")
+        st.info("No calculation-specific formulas were detected. This may be mostly Framework Manager/Data Module and visual setup.")
         return
 
-    dax_candidates = formula_df[
+    calc_candidates = formula_df[
         formula_df['Formula Type'].astype(str).str.contains('Arithmetic|Conditional|Date/Time|Direct/Other', case=False, na=False)
     ]
-    if dax_candidates.empty:
-        st.info("No clear DAX candidates were detected. Use Power Query for source shaping and mapping logic.")
+    if calc_candidates.empty:
+        st.info("No clear calculation candidates were detected. Use Framework Manager/Data Module for source shaping and mapping logic.")
         return
 
-    st.write("Review these formulas and decide whether they belong in Power Query custom columns or DAX measures/calculated columns.")
+    st.write("Review these formulas and decide whether they belong in Framework Manager/Data Module custom query items or Cognos report calculations.")
     show_table_or_info(
-        dax_candidates[[
+        calc_candidates[[
             'Field Name',
             'Formula Type',
             'Raw WebFOCUS Formula',
-            'Suggested Power BI Expression / Action',
+            'Suggested Cognos Expression / Action',
             'Needs Manual Review',
         ]],
-        "No DAX candidates found.",
+        "No calculation candidates found.",
     )
 
 
@@ -5905,7 +5900,7 @@ def render_validation_checklist(report_row, join_df, final_df, drilldown_df=None
     rows = build_validation_rows(report_row, join_df, final_df, drilldown_df)
 
     st.subheader("Migration Validation Checklist")
-    st.caption("Use this before marking the report as rebuilt in Power BI. Work through each group, tick completed checks, and add tester notes if needed.")
+    st.caption("Use this before marking the report as rebuilt in Cognos. Work through each group, tick completed checks, and add tester notes if needed.")
 
     if not rows:
         st.info("No validation checks were generated for this report.")
@@ -5967,7 +5962,7 @@ def render_validation_checklist(report_row, join_df, final_df, drilldown_df=None
     st.text_area(
         "Validation notes",
         key=f"validation_notes_{report_key}",
-        placeholder="Example: WebFOCUS row count = 12,450; Power BI row count = 12,450. Totals matched.",
+        placeholder="Example: WebFOCUS row count = 12,450; Cognos row count = 12,450. Totals matched.",
         height=110,
     )
 
@@ -5987,7 +5982,7 @@ def render_validation_checklist(report_row, join_df, final_df, drilldown_df=None
 
 def render_sources_hold_combined(source_df, lineage_df, report_row):
     st.subheader("Sources")
-    st.markdown('<div class="tab-intro">Confirm which files and lookup tables feed the report before rebuilding it in Power BI.</div>', unsafe_allow_html=True)
+    st.markdown('<div class="tab-intro">Confirm which files and lookup tables feed the report before rebuilding it in Cognos.</div>', unsafe_allow_html=True)
     render_source_files_tables(source_df, report_row)
     with st.expander("Show raw FILEDEF/source evidence"):
         cols = [col for col in ['Source Name', 'Detected Source Type', 'FILEDEF / Raw Source Reference', 'Notes'] if col in source_df.columns]
@@ -6019,7 +6014,7 @@ def render_joins_filters_combined(join_df, filter_df, report_row):
     st.subheader("Filters / Parameters")
     render_filters_parameters_inspector(filter_df)
     with st.expander("Show raw filter expressions"):
-        cols = [col for col in ['Filter Type', 'Expression', 'Parameter', 'Fields Used', 'Power BI Guidance'] if col in filter_df.columns]
+        cols = [col for col in ['Filter Type', 'Expression', 'Parameter', 'Fields Used', 'Cognos Guidance'] if col in filter_df.columns]
         show_table_or_info(
     filter_df[cols] if filter_df is not None and not filter_df.empty else filter_df,
     "No filter expressions found.",
@@ -6029,7 +6024,7 @@ def render_joins_filters_combined(join_df, filter_df, report_row):
 
 def render_joins_tab(join_df, report_row):
     st.subheader("Joins")
-    st.markdown('<div class="tab-intro">Review JOIN and MATCH logic, keys, and whether the relationship belongs in SQL, Power Query, or the Power BI model.</div>', unsafe_allow_html=True)
+    st.markdown('<div class="tab-intro">Review JOIN and MATCH logic, keys, and whether the relationship belongs in SQL, Framework Manager, or the Cognos Data Module.</div>', unsafe_allow_html=True)
     render_joins_matches_inspector(join_df, report_row)
     with st.expander("Show raw JOIN/MATCH statements"):
         cols = [col for col in ['Mapping Type', 'From Table', 'From Key', 'To Table', 'To Key', 'Raw WebFOCUS Statement', 'Review Reason'] if col in join_df.columns]
@@ -6038,21 +6033,20 @@ def render_joins_tab(join_df, report_row):
 
 def render_filters_tab(filter_df):
     st.subheader("Filters")
-    st.markdown('<div class="tab-intro">Translate WebFOCUS WHERE, IF, and parameter logic into Power Query filters, report slicers, or DAX rules.</div>', unsafe_allow_html=True)
+    st.markdown('<div class="tab-intro">Translate WebFOCUS WHERE, IF, and parameter logic into Framework Manager/Data Module filters, report filters, or calculations.</div>', unsafe_allow_html=True)
     render_filters_parameters_inspector(filter_df)
     with st.expander("Show raw filter expressions"):
-        cols = [col for col in ['Filter Type', 'Expression', 'Parameter', 'Fields Used', 'Power BI Guidance'] if col in filter_df.columns]
-        show_table_or_info(filter_df[cols] if filter_df is not None and not filter_df.empty else filter_df, "No filter expressions found.")
+        cols = [col for col in ['Filter Type', 'Expression', 'Parameter', 'Fields Used', 'Cognos Guidance'] if col in filter_df.columns]
 
 
-def render_power_bi_build_plan(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df, drilldown_df=None):
+def render_cognos_build_plan(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df, drilldown_df=None):
     st.info("The full evidence workbook is available from the Download Full Excel Report button.")
 
-    ai_tab, sql_tab, pq_tab, model_dax_tab, visual_tab, validation_tab = st.tabs([
+    ai_tab, sql_tab, dm_tab, model_calc_tab, visual_tab, validation_tab = st.tabs([
         "AI Build Plan",
         "SQL View",
-        "Power Query",
-        "Data Model & DAX",
+        "Framework Manager / Data Module",
+        "Data Model & Calculations",
         "Visuals",
         "Validation",
     ])
@@ -6063,18 +6057,17 @@ def render_power_bi_build_plan(report_row, source_df, lineage_df, join_df, filte
     with sql_tab:
         render_sql_view_recommendation_inspector(report_row, source_df, lineage_df, join_df, filter_df, formula_df)
 
-    with pq_tab:
-        render_power_query_inspector(report_row)
+    with dm_tab:
+        render_data_module_inspector(report_row)
 
-    with model_dax_tab:
-        render_data_model_and_dax_inspector(report_row, source_df, mapping_df, field_df, formula_df)
+    with model_calc_tab:
+        render_data_model_and_calc_inspector(report_row, source_df, mapping_df, field_df, formula_df)
 
     with visual_tab:
         render_visuals_inspector(report_row, final_df, field_df)
 
     with validation_tab:
         render_validation_checklist(report_row, join_df, final_df, drilldown_df)
-
 
 
 def render_output_drilldowns_combined(report_row, final_df, drilldown_df, lineage_df):
@@ -6339,7 +6332,7 @@ if analysis_result:
                     "Joins, Filters & Parameters",
                     "Calculations / Mappings",
                     "Output & Drilldowns",
-                    "Power BI Build Plan",
+                    "Cognos Build Plan",
                     "Table → Database Mapping",
                 ])
 
@@ -6367,7 +6360,7 @@ if analysis_result:
                     render_output_drilldowns_combined(report_row, final_df, drilldown_df, lineage_df)
 
                 with report_tabs[5]:
-                    render_power_bi_build_plan(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df, drilldown_df)
+                    render_cognos_build_plan(report_row, source_df, lineage_df, join_df, filter_df, formula_df, mapping_df, final_df, field_df, drilldown_df)
 
                 with report_tabs[6]:
                     table_db_mapping_df = display_tables.get('table_db_mapping')
