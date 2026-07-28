@@ -510,7 +510,7 @@ def translate_expression_with_llm(client, model, expression_type, expression, co
 # NEW
     prompt = f"""
 You translate WebFOCUS migration logic into Tableau guidance.
-
+cd 
 Return only valid JSON with these exact keys:
 suggested_tableau_type
 suggested_tableau_expression_action
@@ -5550,13 +5550,13 @@ def render_visuals_inspector(report_row, final_df, field_df):
     if 'GRAPH' in output_text:
         visual_type = 'Chart'
     elif 'VBRSTK' in output_text:
-        visual_type = 'Stacked Column Chart'
+        visual_type = 'Stacked column chart'
     elif 'PIE' in output_text:
-        visual_type = 'Pie or Donut Chart'
+        visual_type = 'Pie or donut chart'
     elif report_row.get('Type') == 'Matrix / pivot report':
         visual_type = 'Crosstab'
     else:
-        visual_type = 'List Report'
+        visual_type = 'Text table'
 
     st.markdown(f"**Recommended Tableau Dashboard:** {Path(str(report_row.get('FEX Name', 'report'))).stem.replace('_', ' ').title()}")
     st.markdown(f"**Visual 1:** {visual_type}")
