@@ -507,7 +507,7 @@ def translate_expression_with_llm(client, model, expression_type, expression, co
     if cache_key in cache:
         return cache[cache_key]
 
-# NEW
+
     prompt = f"""
 You translate WebFOCUS migration logic into Tableau guidance.
 cd 
