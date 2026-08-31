@@ -1919,17 +1919,17 @@ def extract_hold_lineage(text, parsed):
 
         rows.append({
             'Step #': step_no,
-            'Step Type': 'MATCH FILE',
-            'Input Table(s)': ', '.join(v for v in [match_row['from_table'], match_row['to_table']] if v),
-            'What Happens In This Step': 'MATCH FILE creates an intermediate combined result.',
-            'Output Table': match_row.get('output_hold', ''),
-            'Output Role': 'Intermediate HOLD' if match_row.get('output_hold') else 'Combined result',
-            'Key Fields / BY / ACROSS': match_row.get('from_key', ''),
+            'Step Type': 'JOIN',
+            'Input Table(s)': f"{join['from_table']}, {join['to_table']}",
+            'What Happens In This Step': f"Joins {join['from_table']}[{join['from_key']}] to {join['to_table']}[{join['to_key']}].",
+            'Output Table': join.get('output_hold', ''),
+            'Output Role': 'Join context',
+            'Key Fields / BY / ACROSS': f"{join['from_key']} = {join['to_key']}",
             'Formulas Created': '',
             'Filters Applied': '',
-            'Tableau Table Suggestion': suggested_stage_name('stg', match_row.get('output_hold') or match_row.get('from_table')),
-            'Tableau Action': match_row.get('suggested_tableau_expression_action', ''),
-            'Needs Manual Review': match_row.get('needs_manual_review', 'Yes'),
+            'Tableau Table Suggestion': '',
+            'Tableau Action': join.get('suggested_tableau_expression_action', ''),
+            'Needs Manual Review': join.get('needs_manual_review', 'Yes'),
         })
         step_no += 1
 
