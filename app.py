@@ -3079,6 +3079,12 @@ def collect_metadata_from_zip(uploaded_zip):
             if name.endswith('/'):
                 continue
 
+            if name.startswith('__MACOSX/') or '/__MACOSX/' in name:
+                continue
+
+            if Path(name).name.startswith('._'):
+                continue
+
             suffix = Path(name).suffix.lower()
             if suffix not in ('.mas', '.acx'):
                 continue
@@ -3244,13 +3250,22 @@ def build_table_db_mapping(unique_tables, mas_files, acx_files):
 def read_uploaded_fex(uploaded_file):
     return uploaded_file.read().decode('utf-8', errors='replace')
 
+def _is_real_fex_entry(name: str) -> bool:
+    if not name.lower().endswith('.fex'):
+        return False
+    if name.startswith('__MACOSX/') or '/__MACOSX/' in name:
+        return False
+    if Path(name).name.startswith('._'):
+        return False
+    return True
+
 def count_fex_in_zip(uploaded_zip):
     uploaded_zip.seek(0)
     try:
         with zipfile.ZipFile(uploaded_zip, 'r') as zf:
             count = sum(
                 1 for name in zf.namelist()
-                if name.lower().endswith('.fex') and not name.endswith('/')
+                if _is_real_fex_entry(name) and not name.endswith('/')
             )
     except Exception:
         count = None
@@ -3265,7 +3280,7 @@ def collect_fex_from_zip(uploaded_zip):
 
     with zipfile.ZipFile(uploaded_zip, 'r') as zf:
         for name in zf.namelist():
-            if name.lower().endswith('.fex'):
+            if _is_real_fex_entry(name):
                 try:
                     content = zf.read(name).decode('utf-8', errors='replace')
                     files.append((str(Path(name).parent), Path(name).name, content))
